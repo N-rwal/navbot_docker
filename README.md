@@ -55,8 +55,12 @@ docker compose --profile nav up -d navigation
 
 ## RViz (laptop)
 
-Same `ROS_DOMAIN_ID` (0) and DDS transport as the containers. Fixed frame `map`,
-add Map (`/map`), LaserScan (`/scan`), TF. The TF tree is
+Set the same discovery settings as the containers before launching RViz:
+```bash
+export ROS_DOMAIN_ID=0
+export ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET   # needed over Wi-Fi
+```
+Fixed frame `map`, add Map (`/map`), LaserScan (`/scan`), TF. The TF tree is
 `map → odom → base_link → laser`.
 
 ## Layout
