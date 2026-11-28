@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>navbot_docker_bringup</name>
+  <version>0.1.0</version>
+  <description>Containerized bringup/localization/navigation launches for the navbot</description>
+  <maintainer email="vrtb@example.com">vrtb</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <exec_depend>ldlidar</exec_depend>
+  <exec_depend>imu_ros2_device</exec_depend>
+  <exec_depend>imu_filter_madgwick</exec_depend>
+  <exec_depend>stm32_omni_driver</exec_depend>
+  <exec_depend>rtabmap_odom</exec_depend>
+  <exec_depend>rtabmap_slam</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

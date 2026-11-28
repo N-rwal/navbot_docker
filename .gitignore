@@ -1,0 +1,8 @@
+# Build artifacts / runtime data
+build/
+install/
+log/
+data/
+*.pyc
+__pycache__/
+.ros/

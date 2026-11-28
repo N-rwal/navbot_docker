@@ -1,0 +1,48 @@
+name: navbot
+
+# Shared settings for every ROS 2 service.
+# - Host networking so DDS discovery works between containers and the laptop.
+# - ipc: host + large shared memory for Fast DDS.
+x-ros: &ros
+  image: navbot:jazzy
+  build:
+    context: .
+    dockerfile: docker/Dockerfile
+  network_mode: host
+  ipc: host
+  environment:
+    ROS_DOMAIN_ID: "0"
+    RMW_IMPLEMENTATION: rmw_fastrtps_cpp
+    RCUTILS_COLORIZED_OUTPUT: "1"
+    ROS_LOG_DIR: /tmp/roslog
+
+services:
+  # Hardware I/O: lidar, IMU (+Madgwick), motor driver, base->laser TF.
+  bringup:
+    <<: *ros
+    container_name: navbot-bringup
+    # Serial devices (lidar ttyUSB, IMU ttyUSB, STM32 ttyACM) and the host
+    # udev symlinks (/dev/mylidar, /dev/myimu). Privileged is the pragmatic
+    # choice so the symlinks are visible; tighten with explicit `devices:`
+    # once the device set is stable.
+    privileged: true
+    volumes:
+      - /dev:/dev
+    command: ros2 launch navbot_docker_bringup bringup.launch.py
+
+  # Lidar-only odometry (ICP) + 2D SLAM (RTAB-Map). Publishes odom->base_link,
+  # map->odom and /map.
+  localization:
+    <<: *ros
+    container_name: navbot-localization
+    volumes:
+      - ./data/localization:/root/.ros
+    command: ros2 launch navbot_docker_bringup localization.launch.py
+
+  # Placeholder for nav2 (planner/controller/costmaps). Disabled by default;
+  # start with: docker compose --profile nav up -d navigation
+  navigation:
+    <<: *ros
+    container_name: navbot-navigation
+    profiles: ["nav"]
+    command: ros2 launch navbot_docker_bringup navigation.launch.py
