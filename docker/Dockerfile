@@ -26,7 +26,7 @@ COPY third_party ./third_party
 RUN python3 -m pip install --break-system-packages --no-cache-dir ./third_party/YbImuLib
 
 RUN . /opt/ros/jazzy/setup.sh && \
-    colcon build --symlink-install && \
+    colcon build --base-paths src --event-handlers console_direct+ && \
     rm -rf build log
 
 COPY docker/entrypoint.sh /entrypoint.sh
