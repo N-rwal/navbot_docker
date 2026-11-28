@@ -5,9 +5,6 @@ name: navbot
 # - ipc: host + large shared memory for Fast DDS.
 x-ros: &ros
   image: navbot:jazzy
-  build:
-    context: .
-    dockerfile: docker/Dockerfile
   network_mode: host
   ipc: host
   environment:
@@ -20,6 +17,9 @@ services:
   # Hardware I/O: lidar, IMU (+Madgwick), motor driver, base->laser TF.
   bringup:
     <<: *ros
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
     container_name: navbot-bringup
     # Serial devices (lidar ttyUSB, IMU ttyUSB, STM32 ttyACM) and the host
     # udev symlinks (/dev/mylidar, /dev/myimu). Privileged is the pragmatic
