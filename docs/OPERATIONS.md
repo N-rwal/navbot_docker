@@ -143,6 +143,13 @@ Each new/expanded map has an RTAB-Map DB next to its YAML/PGM; `GET /maps`
 reports `db` and `expandable`. `navbot_map` is backed by
 `navbot_rtabmap.db`; new maps use `maps/<name>.db`.
 
+- **New maps are anchored to the pre-mapping pose.** The API captures the
+  current pose when starting a new map; the agent shifts live map metadata/pose
+  into that frame, and `navbot-moded` shifts the saved YAML `origin` the same
+  way. Expand keeps the existing frame. The UI rotates the rendered map by the
+  origin yaw and maps markers/clicks through the same scaled view, so the map
+  frame, saved YAML, and robot marker agree.
+
 Mapping and saving are host-side because they need `docker compose`. The
 systemd helper `navbot-moded` runs as `vrtb`, binds `127.0.0.1:8091`, and only
 exposes start/stop/save. The agent container has host networking and calls it;
