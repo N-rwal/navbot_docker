@@ -56,6 +56,10 @@ def start_mapping(name: str, expand: bool) -> dict:
                     {"name": name, "expand": expand}, timeout=150)
 
 
+def delete_map(name: str) -> dict:
+    return _request("/maps/delete", {"name": name}, timeout=30)
+
+
 def stop_mapping(name: str | None = None) -> dict:
     payload = {"name": name} if name else {}
     return _request("/mapping/stop", payload, timeout=150)

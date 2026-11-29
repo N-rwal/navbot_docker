@@ -285,6 +285,38 @@ async def load_map(name: str, request: Request) -> dict:
     return {"name": entry.name, "state": "queued", "map_url": map_url}
 
 
+@api.delete("/maps/{name:path}")
+async def delete_map(name: str, request: Request) -> dict:
+    index: MapIndex = request.app.state.maps
+    entry = index.get(name)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="unknown map")
+    if entry.name == "navbot_map":
+        raise HTTPException(
+            status_code=409, detail="navbot_map is reserved")
+    robot: RobotState = request.app.state.robot
+    snapshot = robot.snapshot()
+    if snapshot.get("mode") == "mapping":
+        raise HTTPException(
+            status_code=409, detail="stop mapping before deleting maps")
+    if (snapshot.get("map_load") or {}).get("active"):
+        raise HTTPException(
+            status_code=409, detail="a map load is already in progress")
+    active = index.match_active(snapshot.get("map"))
+    if active is None:
+        load = snapshot.get("map_load") or {}
+        if load.get("state") == "succeeded":
+            active = load.get("name")
+    if active == entry.name:
+        raise HTTPException(
+            status_code=409,
+            detail="unload the active map before deleting it")
+    try:
+        return moded.delete_map(entry.name)
+    except moded.ModedError as exc:
+        raise _moded_error(exc) from exc
+
+
 @api.post("/mapping/start", status_code=202)
 def start_mapping(payload: MappingRequest, request: Request) -> dict:
     name = payload.name.strip()

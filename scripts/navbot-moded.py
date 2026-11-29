@@ -223,6 +223,43 @@ def stop_mapping(name: str | None) -> dict:
     }
 
 
+def delete_map(name: str) -> dict:
+    validate_name(name)
+    if name == "navbot_map":
+        raise Conflict("navbot_map is reserved and cannot be deleted")
+    if container_running("navbot-mapping") or read_session():
+        raise Conflict("stop the mapping session before deleting maps")
+    base = name[len("maps/"):] if name.startswith("maps/") else name
+    if base in ("", "navbot_map"):
+        raise Conflict("navbot_map is reserved and cannot be deleted")
+    save = MAPS / base
+    files = [save.with_suffix(".yaml"), save.with_suffix(".pgm"),
+             save.with_suffix(".db")]
+    existing = [path for path in files if path.is_file()]
+    if not existing:
+        raise Conflict(f"map files not found for {name}")
+
+    # Map files are root-owned on the host. Run a one-shot container as root
+    # with the data directory writable instead of giving the helper sudo.
+    run([
+        "docker", "run", "--rm", "--user", "root",
+        "-v", f"{DATA}:/data",
+        "navbot:jazzy", "rm", "-f",
+        *[f"/data/maps/{path.name}" for path in existing],
+    ], timeout=30)
+    remaining = [path for path in files if path.is_file()]
+    if remaining:
+        raise RuntimeError(
+            "could not delete " + ", ".join(path.name for path in remaining))
+    LOG.info("deleted map %s (%s)", name,
+             ", ".join(path.name for path in existing))
+    return {
+        "ok": True,
+        "name": name,
+        "deleted": [path.name for path in existing],
+    }
+
+
 def status() -> dict:
     session = read_session()
     return {
@@ -258,7 +295,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": "not found"})
 
     def do_POST(self) -> None:
-        if self.path not in ("/mapping/start", "/mapping/stop"):
+        if self.path not in (
+                "/mapping/start", "/mapping/stop", "/maps/delete"):
             self._send(404, {"error": "not found"})
             return
         try:
@@ -276,6 +314,8 @@ class Handler(BaseHTTPRequestHandler):
                     result = start_mapping(
                         body.get("name", ""),
                         bool(body.get("expand", False)))
+                elif self.path == "/maps/delete":
+                    result = delete_map(body.get("name", ""))
                 else:
                     result = stop_mapping(body.get("name"))
             self._send(200, result)
