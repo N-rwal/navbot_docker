@@ -3,9 +3,11 @@ stm32_omni_driver:
     port: "/dev/ttyACM0"
     baudrate: 115200
     max_pwm: 255
-    forward_gain: 0.5
-    strafe_gain: 0.5
-    rotation_gain: 0.3
+    # cmd_vel -> duty coefficients, raised for low-command stiction
+    # (translation 0.5 -> 0.9, rotation 0.3 -> 0.6).
+    forward_gain: 0.9
+    strafe_gain: 0.9
+    rotation_gain: 0.6
     cmd_timeout: 0.5
     # Body-velocity minimums are disabled (they made nav2 lurch/overshoot).
     # If the base stalls at low commands, use min_pwm instead: a per-wheel
