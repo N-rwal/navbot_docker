@@ -34,6 +34,15 @@ def generate_launch_description():
         arguments=['0.05', '0', '0.15', '0', '0', '0', 'base_link', 'laser'],
     )
 
+    # IMU is treated as coincident with base_link; needed by the EKF in the
+    # localization service to resolve /imu/data's imu_link frame.
+    base_to_imu = Node(
+        package='tf2_ros',
+        executable='static_transform_publisher',
+        name='base_to_imu_tf',
+        arguments=['0', '0', '0', '0', '0', '0', 'base_link', 'imu_link'],
+    )
+
     imu = Node(
         package='imu_ros2_device',
         executable='ybimu_driver',
@@ -61,6 +70,7 @@ def generate_launch_description():
             'lidar_port', default_value='/dev/mylidar',
             description='LD06 serial device'),
         base_to_laser,
+        base_to_imu,
         lidar,
         imu,
         imu_filter,

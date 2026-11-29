@@ -7,6 +7,10 @@ x-ros: &ros
   image: navbot:jazzy
   network_mode: host
   ipc: host
+  # Bring the stack back up automatically on boot / daemon restart. The
+  # `navbot.service` systemd unit (see scripts/navbot.service) also runs
+  # `docker compose --profile nav up -d` at boot and waits for the serial devices.
+  restart: unless-stopped
   environment:
     ROS_DOMAIN_ID: "0"
     ROS_AUTOMATIC_DISCOVERY_RANGE: "SUBNET"
@@ -31,19 +35,25 @@ services:
       - /dev:/dev
     command: ros2 launch navbot_docker_bringup bringup.launch.py
 
-  # Lidar-only odometry (ICP) + 2D SLAM (RTAB-Map). Publishes odom->base_link,
-  # map->odom and /map.
+  # Lidar ICP odometry + EKF (odom->base_link). `slam:=false` keeps RTAB-Map
+  # off so the navigation service can use the saved static map + AMCL; set
+  # `slam:=true` to run RTAB-Map (map->odom, /map) instead.
+  # `use_ekf:=false` runs lidar-only (ICP owns odom->base_link, no IMU fusion).
   localization:
     <<: *ros
     container_name: navbot-localization
     volumes:
       - ./data/localization:/root/.ros
-    command: ros2 launch navbot_docker_bringup localization.launch.py
+    command: ros2 launch navbot_docker_bringup localization.launch.py slam:=false use_ekf:=false
 
-  # Placeholder for nav2 (planner/controller/costmaps). Disabled by default;
-  # start with: docker compose --profile nav up -d navigation
+  # nav2 planner/controller/BT. Static-map mode by default (map_server loads
+  # data/localization/navbot_map.yaml + AMCL). Started at boot by navbot.service
+  # (`--profile nav`); start manually with:
+  #   docker compose --profile nav up -d navigation
   navigation:
     <<: *ros
     container_name: navbot-navigation
     profiles: ["nav"]
+    volumes:
+      - ./data/localization:/root/.ros:ro
     command: ros2 launch navbot_docker_bringup navigation.launch.py
