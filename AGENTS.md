@@ -145,7 +145,8 @@ Laptop RViz: `export ROS_DOMAIN_ID=0 ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`.
 - New maps are anchored to the pre-mapping pose: the agent captures the current
   map pose when starting a new map, shifts the live map metadata/pose into that
   frame, and the helper shifts the saved YAML origin the same way. Expand maps
-  keep their existing frame.
+  keep their existing frame. The UI rotates the rendered map by the origin yaw
+  and maps markers/clicks through the same scaled view.
 - Map files are under `data/localization`; new maps under `maps/`. A map is
   `expandable` only if its RTAB-Map DB exists (`navbot_map` ->
   `navbot_rtabmap.db`, others -> `maps/<name>.db`). Stop & save runs

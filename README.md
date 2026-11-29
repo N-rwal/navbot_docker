@@ -226,7 +226,9 @@ curl -s http://10.8.0.65:8080/api/v1/status | python3 -m json.tool
 - Maps are exported as YAML/PGM under `data/localization` (new maps under
   `data/localization/maps/`). New maps are anchored to the robot's current
   map pose: live mapping shows the pre-mapping coordinates and the saved YAML
-  origin is shifted accordingly (expand keeps the existing frame). Each
+  origin is shifted accordingly (expand keeps the existing frame). The UI
+  rotates the rendered map by the origin yaw and maps markers/clicks through
+  the same scaled view. Each
   new/expanded map also has an RTAB-Map DB;
   `GET /maps` reports `db` and `expandable` so the UI only offers **Expand**
   where a DB exists.
