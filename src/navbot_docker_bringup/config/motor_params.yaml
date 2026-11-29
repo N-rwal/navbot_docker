@@ -7,3 +7,12 @@ stm32_omni_driver:
     strafe_gain: 0.5
     rotation_gain: 0.3
     cmd_timeout: 0.5
+    # Body-velocity minimums are disabled (they made nav2 lurch/overshoot).
+    # If the base stalls at low commands, use min_pwm instead: a per-wheel
+    # floor (e.g. 50-60) that preserves the commanded direction.
+    min_linear: 0.0
+    min_angular: 0.0
+    min_pwm: 0
+    # Ignore tiny commands (no idle buzz); per-wheel deadband for the mixer.
+    deadband: 0.02
+    wheel_deadband: 0.01

@@ -1,8 +1,8 @@
 [Unit]
 Description=Navbot ROS 2 Docker stack (bringup + localization + navigation)
 Requires=docker.service
-After=docker.service network-online.target
-Wants=network-online.target
+After=docker.service network-online.target time-sync.target
+Wants=network-online.target time-sync.target
 
 [Service]
 Type=oneshot
@@ -11,6 +11,9 @@ User=vrtb
 Group=vrtb
 SupplementaryGroups=docker
 WorkingDirectory=/home/vrtb/navbot_docker
+# The Pi has no RTC: wait for NTP before starting so ROS tf/scan stamps do not
+# jump hours forward after boot (which breaks tf buffers and AMCL).
+ExecStartPre=/bin/bash -c 'for i in $(seq 1 60); do [ "$(/usr/bin/timedatectl show -p NTPSynchronized --value)" = "yes" ] && exit 0; sleep 1; done; echo "navbot: clock not NTP-synchronized, starting anyway" >&2'
 # USB serial devices can enumerate after docker is ready; wait for the udev
 # symlinks so the first bringup start does not crash. Continue anyway after
 # the timeout: the containers' `restart: unless-stopped` policy retries.

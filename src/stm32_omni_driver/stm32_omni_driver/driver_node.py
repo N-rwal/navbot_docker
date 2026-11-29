@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 
+import math
+
 import serial
 import rclpy
 
@@ -23,6 +25,18 @@ class STM32OmniDriver(Node):
 
         self.declare_parameter('cmd_timeout', 0.5)
 
+        # Minimum body command used for any non-zero request. The base needs a
+        # fair amount of PWM to overcome stiction (keyboard 0.5 m/s works).
+        self.declare_parameter('min_linear', 0.5)
+        self.declare_parameter('min_angular', 0.5)
+        # Per-wheel PWM floor for stiction (0 = off). Preferable to a body
+        # velocity floor, which makes nav2 lurch/overshoot.
+        self.declare_parameter('min_pwm', 0)
+        # Commands below this are treated as zero (no idle buzz).
+        self.declare_parameter('deadband', 0.02)
+        # Per-wheel demand below this is not driven.
+        self.declare_parameter('wheel_deadband', 0.01)
+
         port = self.get_parameter('port').value
         baud = self.get_parameter('baudrate').value
 
@@ -31,6 +45,12 @@ class STM32OmniDriver(Node):
         self.forward_gain = self.get_parameter('forward_gain').value
         self.strafe_gain = self.get_parameter('strafe_gain').value
         self.rotation_gain = self.get_parameter('rotation_gain').value
+
+        self.min_linear = self.get_parameter('min_linear').value
+        self.min_angular = self.get_parameter('min_angular').value
+        self.min_pwm = self.get_parameter('min_pwm').value
+        self.deadband = self.get_parameter('deadband').value
+        self.wheel_deadband = self.get_parameter('wheel_deadband').value
 
         self.timeout = self.get_parameter('cmd_timeout').value
 
@@ -49,8 +69,17 @@ class STM32OmniDriver(Node):
             self.timeout_check)
 
         self.get_logger().info(
-            f"Connected to STM32 on {port}"
+            f"Connected to STM32 on {port}; min_linear={self.min_linear} "
+            f"min_angular={self.min_angular} min_pwm={self.min_pwm} "
+            f"deadband={self.deadband}"
         )
+
+    def _apply_min(self, value, minimum):
+        if abs(value) < self.deadband:
+            return 0.0
+        if minimum > 0.0 and abs(value) < minimum:
+            return math.copysign(minimum, value)
+        return value
 
     def wheel_mix(self, forward, rotation, strafe):
 
@@ -80,10 +109,13 @@ class STM32OmniDriver(Node):
             pwm = int(min(abs(wheel) * self.max_pwm,
                           self.max_pwm))
 
-            if wheel > 0.05:
+            if 0 < pwm < self.min_pwm:
+                pwm = self.min_pwm
+
+            if wheel > self.wheel_deadband:
                 duties[fwd_ch] = pwm
 
-            elif wheel < -0.05:
+            elif wheel < -self.wheel_deadband:
                 duties[rev_ch] = pwm
 
         return duties
@@ -98,9 +130,13 @@ class STM32OmniDriver(Node):
 
         self.last_cmd_time = self.get_clock().now()
 
-        forward = msg.linear.x * self.forward_gain
-        strafe = -msg.linear.y * self.strafe_gain
-        rotation = msg.angular.z * self.rotation_gain
+        vx = self._apply_min(msg.linear.x, self.min_linear)
+        vy = self._apply_min(msg.linear.y, self.min_linear)
+        wz = self._apply_min(msg.angular.z, self.min_angular)
+
+        forward = vx * self.forward_gain
+        strafe = -vy * self.strafe_gain
+        rotation = wz * self.rotation_gain
 
         duties = self.wheel_mix(
             forward,

@@ -90,6 +90,29 @@ Teleop (Pi or laptop on the same network):
 ros2 run teleop_twist_keyboard teleop_twist_keyboard
 ```
 
+**New map, then navigate:** stop the normal localization/navigation, back up
+the DB/map, start the `mapping` profile, drive with teleop, save the map, then
+restart static navigation:
+
+```bash
+docker compose stop localization navigation
+cp data/localization/navbot_rtabmap.db data/localization/navbot_rtabmap.db.bak
+sudo rm -f data/localization/navbot_rtabmap.db          # fresh map
+docker compose --profile mapping up -d mapping
+# ... drive, then:
+docker exec navbot-mapping bash -lc \
+  'source /opt/ros/jazzy/setup.bash && \
+   ros2 run nav2_map_server map_saver_cli -f /root/.ros/navbot_map'
+docker compose stop mapping
+docker compose --profile nav up -d localization navigation
+```
+Details in [`docs/OPERATIONS.md`](docs/OPERATIONS.md).
+
+**Tuning nav2/config:** `config/` and `launch/` are bind-mounted over the
+image, so after editing `nav2_params.yaml` just
+`docker compose restart navigation` (no rebuild). Same for `ekf.yaml`
+(`restart localization`) and motor/Madgwick (`restart bringup`).
+
 Stop:
 ```bash
 docker compose --profile nav down
@@ -127,6 +150,14 @@ rviz2
 ```
 Fixed frame `map`; add Map (`/map`), LaserScan (`/scan`), TF.
 
+TF ownership: `odom→base_link` comes from ICP (or the EKF with
+`use_ekf:=true`); `map→odom` comes from AMCL in static mode (or RTAB-Map with
+`slam:=true`).
+
+If the laptop uses a Fast DDS initial-peer profile, its `initialPeersList` must
+hold the robot's current DHCP address (it can change on power cycle). Reserve
+the address or update the XML and restart the `ros2` daemon.
+
 To send a goal from a laptop on a **different ROS distro**, use RViz's
 **2D Goal Pose** tool (publishes standard `/goal_pose`, handled by
 `goal_pose_bridge`) or `ros2 topic pub /goal_pose ...`. The nav2 RViz panel's
@@ -147,6 +178,10 @@ across distro versions.
 | `src/navbot_docker_bringup/config/nav2_params.yaml` | AMCL, map_server, costmaps/planner/controller/limits |
 | `compose.yaml` | services, launch args, DDS env, device/data mounts |
 
+`config/` and `launch/` are bind-mounted read-only over the installed image
+copies, so edits apply with `docker compose restart <service>`; only node
+source changes need a rebuild.
+
 Common knobs:
 - ICP: `scan_range_min/max`, `Reg/Force3DoF`.
 - Odometry source: `use_ekf:=false` (current) = lidar ICP only;
@@ -157,9 +192,19 @@ Common knobs:
   (`/navigate_to_pose`), `default_frame` (`map`).
 - AMCL: `max/min_particles`, `update_min_d/a`, `initial_pose.*` (starts at
   map origin), `laser_max_range`.
-- nav2: `controller_server.FollowPath` (DWB, holonomic/omni at 4 Hz),
-  `robot_radius: 0.30`, `inflation_radius: 0.40`, `velocity_smoother` limits.
-  The 0.40 inflation leaves the centerline of an 0.8 m gap free.
+- nav2: `controller_server.FollowPath` (MPPI, holonomic/omni at 5 Hz,
+  `model_dt 0.2`, `time_steps 15`, `batch_size 4000`, `vx_min 0.0`,
+  `vx_max/vy_max/wz_max = 0.5/0.5/0.9`, TwirlingCritic), `robot_radius: 0.15`
+  (30 cm diameter), `inflation_radius: 0.30`, goal `0.10/0.20`,
+  `velocity_smoother` `[0.5, 0.5, 0.9]`. The center can approach ~0.30 m from
+  walls (body edge ~0.15 m); 0.8 m gaps are comfortable.
+- Motor floor: the body-velocity floor is **off** (`min_linear/min_angular 0`);
+  it caused nav2 to lurch/strafe. If the base stalls at low commands, set a
+  per-wheel `min_pwm` (e.g. 50-60) in `motor_params.yaml`.
+- Practical waypoint accuracy is ~0.10 m: goal tolerance is `0.10/0.20`; the
+  open-loop base stops creeping below ~0.1 m/s. Tighter needs motor/driver work.
+- Restarting `navigation` resets AMCL to the configured `initial_pose` (0,0).
+  Re-seed with RViz **2D Pose Estimate** (`/initialpose`) after a restart.
 - RTAB-Map (SLAM mode): `Reg/Strategy=1` (ICP), `RGBD/LinearUpdate`/
   `AngularUpdate`, `Grid/RangeMin`; the launch no longer passes `-d`, so the
   database is reloaded and extended (delete it for a fresh map).
@@ -194,9 +239,9 @@ docs/                        # operations + troubleshooting
 
 ## Roadmap
 
-- **nav2 tuning**: validate DWB speeds/accels and costmap inflation against the
-  real base; tune `velocity_smoother` limits to the STM32 gains.
-- **Omni tuning**: DWB now runs holonomic (`max_vel_y: 0.15`); verify the
+- **nav2 tuning**: validate MPPI speeds/accels and costmap inflation against
+  the real base; tune `velocity_smoother` limits to the STM32 gains.
+- **Omni tuning**: MPPI runs `motion_model: Omni` (`vy_max: 0.15`); verify the
   strafe sign/direction on the real base and tune the lateral limits.
 - **teleop vs nav2**: both publish `/cmd_vel`; add `twist_mux` to arbitrate.
 - **IMU caveat**: the Yahboom gyro dead-bands at rest (reports 0 below a small

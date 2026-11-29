@@ -103,6 +103,106 @@ docker exec navbot-localization bash -lc \
 In static mode, `navbot_map.yaml` is what `map_server` loads on the next
 restart; in SLAM mode nav2 consumes RTAB-Map's live `/map` instead.
 
+## Switching maps live
+
+In AMCL+ICP static mode the map can be swapped at runtime; no restart. Put the
+new `.yaml`+`.pgm` under `data/localization/` on the host (it is mounted
+read-only at `/root/.ros` in the navigation container), then call map_server
+from the robot (do not use `file://`, and call from Jazzy, not a Lyrical PC):
+
+```bash
+docker exec navbot-navigation bash -lc \
+  'source /opt/ros/jazzy/setup.bash && \
+   ros2 service call /map_server/load_map nav2_msgs/srv/LoadMap \
+     "{map_url: \"/root/.ros/maps/floor1.yaml\"}"'
+```
+
+map_server republishes `/map` (transient-local), the global costmap static
+layer resizes, and AMCL logs `Received a new map`. Then set the initial pose
+(RViz **2D Pose Estimate** → `/initialpose`) to re-localize on the new map.
+This only lasts until restart: `map_server`'s startup `yaml_filename` (or the
+`map_yaml` launch arg) still points at the old map.
+
+## Making a new map (keyboard drive)
+
+The `mapping` profile runs RTAB-Map SLAM + ICP (no AMCL/map_server). Stop the
+normal localization/navigation first so only one odometry/map source runs.
+
+```bash
+cd ~/navbot_docker
+docker compose stop localization navigation
+
+# Fresh graph for a NEW map (back up old DB + map first; files are root-owned).
+cp data/localization/navbot_rtabmap.db  data/localization/navbot_rtabmap.db.bak
+cp data/localization/navbot_map.pgm     data/localization/navbot_map.pgm.bak
+cp data/localization/navbot_map.yaml    data/localization/navbot_map.yaml.bak
+sudo rm -f data/localization/navbot_rtabmap.db   # omit to extend the old map
+
+docker compose --profile mapping up -d mapping
+```
+
+Drive slowly with keyboard teleop (laptop or robot):
+```bash
+ros2 run teleop_twist_keyboard teleop_twist_keyboard
+```
+Watch in RViz: Map `/map`, LaserScan `/scan`, TF; fixed frame `map`.
+
+Save the map over the default name so static mode picks it up:
+```bash
+docker exec navbot-mapping bash -lc \
+  'source /opt/ros/jazzy/setup.bash && \
+   ros2 run nav2_map_server map_saver_cli -f /root/.ros/navbot_map'
+```
+
+Return to static navigation:
+```bash
+docker compose stop mapping
+docker compose --profile nav up -d localization navigation
+# or: sudo systemctl restart navbot
+```
+Set the AMCL initial pose in RViz (2D Pose Estimate). To keep several maps, save
+under `data/localization/maps/<name>` and start navigation with
+`map_yaml:=/root/.ros/maps/<name>.yaml` or use `/map_server/load_map`.
+
+## Reloading config changes
+
+`src/navbot_docker_bringup/{config,launch}` are bind-mounted over the image's
+installed copies, so edits apply on a container restart (no rebuild):
+
+```bash
+# nav2 params / costmaps / controller
+$EDITOR src/navbot_docker_bringup/config/nav2_params.yaml
+docker compose restart navigation
+
+# EKF
+$EDITOR src/navbot_docker_bringup/config/ekf.yaml
+docker compose restart localization        # or: docker compose restart mapping
+
+# motor / Madgwick
+$EDITOR src/navbot_docker_bringup/config/motor_params.yaml
+docker compose restart bringup
+```
+
+Launch-file edits also apply on `docker compose restart <service>`. Compose
+changes (commands/mounts) need `docker compose --profile nav up -d` or
+`sudo systemctl restart navbot`. Node source changes (e.g. `navbot_goal_bridge`)
+still need `docker compose build` + restart. `ros2 param set` works for a quick
+single-parameter test but is lost on restart.
+
+## AMCL initial pose after restart
+
+AMCL is configured with `set_initial_pose: true` / `initial_pose (0,0,0)`, so
+restarting the `navigation` container makes it believe the robot is at the map
+origin — even if it has moved. Always re-seed after a navigation restart:
+
+- RViz **2D Pose Estimate**, or publish `/initialpose`
+  (`geometry_msgs/PoseWithCovarianceStamped`, frame `map`).
+- Then verify `ros2 run tf2_ros tf2_echo map base_link`.
+
+Waypoint accuracy at `xy_goal_tolerance: 0.10` is ~0.10 m. Tighter is limited by
+the open-loop base: below ~0.1 m/s the wheel PWM command falls under the motor
+deadband, so it stops creeping.
+
 ## Devices / udev
 
 Installed once on the host by `scripts/install_udev.sh`:
@@ -143,9 +243,13 @@ ros2 topic pub --once /goal_pose geometry_msgs/msg/PoseStamped \
 If the robot topics never appear, the LAN/AP is probably dropping the DDS
 multicast group (`239.255.0.1:7400`). Add the robot as a Fast DDS initial peer
 on the laptop and point `FASTDDS_DEFAULT_PROFILES_FILE` at that XML. Use
-`initialPeersList` locators for `10.8.0.62` on the deterministic RTPS ports
-`7410 + 2*participantId` (e.g. 7410-7450) so every robot node is reached;
-allow ~20-30 s for the first discovery.
+`initialPeersList` locators for the robot's **current** address on the
+deterministic RTPS ports `7410 + 2*participantId` (e.g. 7410-7450) so every
+robot node is reached; allow ~20-30 s for the first discovery.
+
+The robot gets its address over DHCP (it changed from `10.8.0.62` to
+`10.8.0.65` after a power cycle). Reserve the address in pfSense/AdGuard, or
+update the laptop's peer XML whenever the IP changes.
 
 ## Reboot behaviour
 
@@ -158,10 +262,14 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now navbot.service
 ```
 
-It waits for `/dev/mylidar`, `/dev/myimu` and `/dev/ttyACM0` (up to 30 s), then
-runs `docker compose --profile nav up -d` as `vrtb` (bringup + localization +
-navigation); `docker compose --profile nav down` runs on stop. The services also
-carry `restart: unless-stopped`, so Docker restarts them if the daemon comes
+The Pi has no RTC, so the unit first waits (up to 60 s) for
+`NTPSynchronized=yes` before starting containers, then waits for
+`/dev/mylidar`, `/dev/myimu` and `/dev/ttyACM0` (up to 30 s). This prevents a
+post-boot clock jump from leaving stale TF timestamps (`Extrapolation Error`,
+AMCL dropping scans). It then runs `docker compose --profile nav up -d` as
+`vrtb` (bringup + localization + navigation); `docker compose --profile nav
+down` runs on stop. The services also carry `restart: unless-stopped`, so
+Docker restarts them if the daemon comes
 back without the unit.
 
 ```bash
@@ -179,6 +287,32 @@ avoid the unit and your shell both driving the same project.
   localization ~20%, navigation ~29% of one core (load ~1.2 on 4 cores).
 - `ROS_LOG_DIR=/tmp/roslog` keeps logs ephemeral inside each container.
 - `ipc: host` is required for Fast DDS shared-memory transport.
-- Local planner is DWB at `controller_frequency: 4.0`, holonomic/omni
-  (`max_vel_y: 0.15`, strafing enabled). Costmaps use `robot_radius: 0.30` and
-  `inflation_radius: 0.40` so an 0.8 m gap centerline is free.
+- Local planner is MPPI at `controller_frequency: 5.0`, holonomic/omni
+  (`motion_model: Omni`, `model_dt: 0.2`, `time_steps: 15`,
+  `batch_size: 4000`, `vx_min: 0.0`, `vx_max/vy_max/wz_max = 0.5/0.5/0.9`,
+  TwirlingCritic). MPPI requires `model_dt <= 1/controller_frequency`.
+  Goal tolerance is `0.10/0.20`; progress radius 0.5. Costmaps use
+  `robot_radius: 0.15` (30 cm diameter) and `inflation_radius: 0.30`: the
+  center can approach ~0.30 m from walls (body edge ~0.15 m).
+- `velocity_smoother` allows `[0.5, 0.5, 0.9]`; keep the y (strafe) limit
+  non-zero, otherwise omni lateral motion is zeroed out.
+
+## Low-speed buzz / minimum command
+
+The STM32 base needs a fair amount of PWM to overcome stiction. Do **not** use
+a body-velocity floor (`min_linear`/`min_angular`): it makes nav2 command a
+fixed 0.5 m/s in whatever direction, which causes lurching/screensaver
+strafing. They are currently 0. If the base stalls at low commands, use a
+per-wheel floor instead:
+
+```yaml
+# motor_params.yaml
+min_linear: 0.0
+min_angular: 0.0
+min_pwm: 0          # try 50-60 if the base stalls; keeps commanded direction
+deadband: 0.02
+wheel_deadband: 0.01
+```
+
+Tune with `docker compose restart bringup` (no rebuild; driver code supports
+it).

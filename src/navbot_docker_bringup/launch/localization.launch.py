@@ -32,7 +32,7 @@ def generate_launch_description():
         'approx_sync': True,
         'Reg/Force3DoF': 'true',
         'scan_range_min': 0.15,
-        'scan_range_max': 10.0,
+        'scan_range_max': 7.0,
         'use_sim_time': use_sim_time,
     }
 

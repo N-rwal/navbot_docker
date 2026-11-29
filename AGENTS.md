@@ -15,7 +15,11 @@ stack on the Raspberry Pi 5). Keep secrets out (repo is public).
 
 - One image `navbot:jazzy` (ROS 2 Jazzy base + RTAB-Map + imu-tools + nav2 +
   robot_localization). Compose services: `bringup`, `localization`,
-  `navigation` (profile `nav`; started at boot by `navbot.service`).
+  `navigation` (profile `nav`; started at boot by `navbot.service`), and
+  `mapping` (profile `mapping`; manual RTAB-Map SLAM session, no restart).
+- `src/navbot_docker_bringup/{config,launch}` are bind-mounted read-only over the
+  installed image paths, so YAML/launch edits apply on
+  `docker compose restart <service>` without a rebuild.
 - `bringup`: LD06 (`/scan`), Yahboom IMU + Madgwick (`/imu/data`), STM32 motor
   (`/cmd_vel`), static `base_link→laser` and `base_link→imu_link`. Privileged +
   `/dev` bind mount.
@@ -26,7 +30,8 @@ stack on the Raspberry Pi 5). Keep secrets out (repo is public).
   `slam:=true` adds `rtabmap` (`map→odom`, `/map`).
 - `navigation`: **static-map mode** (default): `map_server` loads
   `data/localization/navbot_map.yaml` (`/map`) + `amcl` (`map→odom`), then nav2
-  DWB controller (holonomic/omni, 4 Hz), NavFn planner, behaviors, BT navigator,
+  MPPI controller (holonomic/omni, 5 Hz, 15 steps, 4k batch), NavFn planner,
+  behaviors, BT navigator,
   velocity smoother,
   plus `goal_pose_bridge` (`/goal_pose` -> `/navigate_to_pose`).
   `static_map:=false` runs nav2 on RTAB-Map's `/map` instead (no map_server/AMCL).
@@ -47,9 +52,18 @@ docker compose --profile nav up -d               # all services
 docker compose ps
 docker compose logs -f --tail=50 localization
 docker compose logs -f --tail=50 navigation
-docker compose build                             # after src/ or Dockerfile changes
+docker compose restart navigation                # reload nav2 YAML (mounted)
+docker compose restart localization              # reload ekf.yaml / mode
+docker compose build                             # only for node source/Dockerfile
 sudo systemctl restart navbot                    # recreate containers via unit
 docker compose --profile nav down
+
+# mapping session (keyboard drive)
+docker compose stop localization navigation
+docker compose --profile mapping up -d mapping   # slam:=true, use_ekf:=false
+# ... map_saver_cli -f /root/.ros/navbot_map ...
+docker compose stop mapping
+docker compose --profile nav up -d localization navigation
 ```
 
 Boot unit: `navbot.service` runs `docker compose --profile nav up -d` and waits
@@ -74,8 +88,12 @@ Laptop RViz: `export ROS_DOMAIN_ID=0 ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`.
 - The Yahboom gyro dead-bands at rest (0) and works while moving; accel is
   published in m/s^2.
 - `localization.launch.py` no longer passes `-d`: in SLAM mode the saved DB is
-  reloaded and extended. Delete `data/localization/navbot_rtabmap.db` for a
-  fresh map.
+  reloaded and extended. A *new* map needs
+  `sudo rm -f data/localization/navbot_rtabmap.db` (back up the old one first);
+  files there are root-owned.
+- Mapping profile: stop `localization`+`navigation` first (single odometry/map
+  source), then `--profile mapping up -d mapping`; save with `map_saver_cli`.
+  Never run `mapping` next to AMCL/map_server.
 - Static mode needs `./data/localization` mounted read-only in the navigation
   container (map_server loads `/root/.ros/navbot_map.yaml`). The saved pgm is
   98x74; AMCL starts at map pose `(0,0,0)`.
@@ -88,11 +106,34 @@ Laptop RViz: `export ROS_DOMAIN_ID=0 ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`.
   field is `goal.pose` (not `goal.goal`). Use RViz "2D Goal Pose", not the nav2
   panel, from a non-Jazzy PC.
 - nav2 and teleop both publish `/cmd_vel`; no `twist_mux` yet.
+- `velocity_smoother` previously capped `vy` at 0 (killed omni strafe). It now
+  allows `[0.5, 0.5, 0.9]`. Keep `vy` non-zero for the omni base.
+- MPPI is sensitive to sample count/horizon: 1k samples + 40 steps + tight
+  goals produced erratic strafing. Config now follows the nav2 omni example
+  (5 Hz, `model_dt 0.2`, `time_steps 15`, `batch_size 4000`, goal `0.10/0.20`,
+  `vx_min 0`, TwirlingCritic). 10k samples is too heavy for the Pi 5.
+- Driver body minimums are off (they caused lurching). Use per-wheel `min_pwm`
+  (50-60) only if the open-loop base stalls at low commands; tune in
+  `motor_params.yaml` + `restart bringup`.
+- Waypoint accuracy measured ~0.10 m at `xy_goal_tolerance: 0.10` (0.5 m goal
+  to `(-0.045,-0.127)`, 0.108 m short). Tighter is limited by the base stopping
+  below ~0.1 m/s. Goal is `0.10/0.20`.
+- Restarting the `navigation` container resets AMCL to `initial_pose` (0,0).
+  Re-seed via `/initialpose`/RViz after any navigation restart, or nav2 will
+  drive to the wrong place.
+- The Pi has no RTC: `navbot.service` waits for `NTPSynchronized=yes` before
+  starting. If containers start before NTP, the clock jump leaves stale TF
+  (AMCL drops scans, nav2 throws `Extrapolation Error`); restart the unit once
+  the clock is correct.
+- The robot IP is DHCP and can change across power cycles (seen `.62` -> `.65`).
+  The laptop's Fast DDS `initialPeersList` hardcodes it; reserve it in DHCP or
+  update `~/.config/ros2/fastdds_initial_peers.xml` and restart the ros2 daemon.
 
 ## Next steps
 
-- Tune DWB speeds / velocity_smoother limits; costmaps use robot_radius
-  0.30 and inflation 0.40 (0.8 m gap centerline stays free).
+- Tune MPPI speeds / velocity_smoother limits; costmaps use robot_radius
+  0.15 (30 cm diameter) and inflation 0.30 (center approaches ~0.30 m from
+  walls; 0.8 m gaps are comfortable).
 - Add `twist_mux` to arbitrate teleop vs nav2.
-- Validate/tune DWB omni strafing (sign + velocity limits) on the base.
+- Validate/tune MPPI Omni strafing (sign + velocity limits) on the base.
 - Consider a USB SSD for Docker data-root (SD card is the bottleneck).
