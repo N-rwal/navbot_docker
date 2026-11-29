@@ -142,11 +142,10 @@ Laptop RViz: `export ROS_DOMAIN_ID=0 ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`.
 - The agent owns its own `NavigateToPose` client (not the bridge). It rejects a
   new goal while one is queued/active; cancel first. There is still no
   `twist_mux`, so treat `/goal` as supervised motion.
-- New maps are anchored to the pre-mapping pose: the agent captures the current
-  map pose when starting a new map, shifts the live map metadata/pose into that
-  frame, and the helper shifts the saved YAML origin the same way. Expand maps
-  keep their existing frame. The UI rotates the rendered map by the origin yaw
-  and maps markers/clicks through the same scaled view.
+- New maps stay in their SLAM frame (no coordinate anchoring/rotation). Nav2
+  requires a zero map origin yaw; anchored maps with a non-zero yaw break the
+  costmap and AMCL. Use **Set pose** after loading a new map. The UI draws maps
+  exactly as stored and transforms markers/clicks through the origin.
 - Map files are under `data/localization`; new maps under `maps/`. A map is
   `expandable` only if its RTAB-Map DB exists (`navbot_map` ->
   `navbot_rtabmap.db`, others -> `maps/<name>.db`). Stop & save runs

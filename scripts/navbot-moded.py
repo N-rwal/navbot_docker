@@ -119,55 +119,8 @@ def validate_name(name: str) -> str:
     return name
 
 
-def validate_anchor(anchor) -> list[float] | None:
-    if not anchor:
-        return None
-    if not isinstance(anchor, (list, tuple)) or len(anchor) < 3:
-        raise BadRequest("anchor must be [x, y, yaw]")
-    try:
-        values = [float(anchor[0]), float(anchor[1]), float(anchor[2])]
-    except (TypeError, ValueError) as exc:
-        raise BadRequest("anchor must be numeric") from exc
-    if not all(math.isfinite(value) for value in values):
-        raise BadRequest("anchor must be finite")
-    return values
-
-
-def adjust_saved_map_origin(save: Path, container_save: str,
-                            anchor: list[float]) -> None:
-    yaml_path = Path(str(save) + ".yaml")
-    try:
-        text = yaml_path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise RuntimeError(f"cannot read saved map {yaml_path}: {exc}") from exc
-    match = re.search(r"(?m)^origin:\s*\[([^\]]+)\]", text)
-    if not match:
-        raise RuntimeError(f"origin not found in {yaml_path}")
-    try:
-        values = [float(item) for item in match.group(1).split(",")]
-        ox, oy, oyaw = values[0], values[1], values[2]
-    except (IndexError, ValueError) as exc:
-        raise RuntimeError(f"invalid origin in {yaml_path}") from exc
-    ax, ay, ayaw = anchor
-    c = math.cos(ayaw)
-    s = math.sin(ayaw)
-    nx = ax + c * ox - s * oy
-    ny = ay + s * ox + c * oy
-    nyaw = math.atan2(math.sin(ayaw + oyaw), math.cos(ayaw + oyaw))
-    replacement = f"origin: [{nx:.6f}, {ny:.6f}, {nyaw:.6f}]"
-    # map_saver writes as root inside the container; edit it there.
-    run(
-        ["docker", "exec", "navbot-mapping", "sed", "-i", "-E",
-         f"s/^origin:.*/{replacement}/", f"{container_save}.yaml"],
-        timeout=30,
-    )
-    LOG.info("shifted map origin to %s", replacement)
-
-
-def start_mapping(name: str, expand: bool,
-                  anchor=None) -> dict:
+def start_mapping(name: str, expand: bool) -> dict:
     validate_name(name)
-    anchor = validate_anchor(anchor)
     if name == "navbot_map" and not expand:
         raise Conflict("navbot_map is reserved; choose another name")
     db, save, c_db, c_save, map_name = paths_for(name)
@@ -208,8 +161,6 @@ def start_mapping(name: str, expand: bool,
         "name": name,
         "map_name": map_name,
         "expand": bool(expand),
-        "anchor": anchor,
-        "apply_anchor": bool(anchor) and not expand,
         "db": str(db),
         "save": str(save),
         "container_db": c_db,
@@ -258,12 +209,6 @@ def stop_mapping(name: str | None) -> dict:
             time.sleep(3)
     if last_error is not None:
         raise last_error
-
-    session = read_session() or {}
-    if session.get("apply_anchor") and session.get("anchor"):
-        adjust_saved_map_origin(
-            Path(session["save"]), session["container_save"],
-            session["anchor"])
 
     run(COMPOSE + ["stop", "mapping"], timeout=120)
     run(COMPOSE + ["--profile", "nav", "up", "-d",
@@ -330,8 +275,7 @@ class Handler(BaseHTTPRequestHandler):
                 if self.path == "/mapping/start":
                     result = start_mapping(
                         body.get("name", ""),
-                        bool(body.get("expand", False)),
-                        body.get("anchor"))
+                        bool(body.get("expand", False)))
                 else:
                     result = stop_mapping(body.get("name"))
             self._send(200, result)

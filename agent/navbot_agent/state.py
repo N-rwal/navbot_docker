@@ -51,18 +51,6 @@ def _yaw_to_quat(yaw: float):
     return 0.0, 0.0, math.sin(yaw * 0.5), math.cos(yaw * 0.5)
 
 
-def _transform_pose(anchor: list[float], x: float, y: float,
-                    yaw: float) -> tuple[float, float, float]:
-    ax, ay, ayaw = anchor
-    c = math.cos(ayaw)
-    s = math.sin(ayaw)
-    return (
-        ax + c * x - s * y,
-        ay + s * x + c * y,
-        math.atan2(math.sin(ayaw + yaw), math.cos(ayaw + yaw)),
-    )
-
-
 class _AgentNode(Node):
     def __init__(self, state: "RobotState", enable_tf: bool):
         super().__init__("navbot_agent")
@@ -401,8 +389,6 @@ class RobotState:
         self._map_publishers: list[str] = []
         self._map_odom: dict | None = None
         self._odom_base: dict | None = None
-        self._mapping_anchor: list[float] | None = None
-        self._mapping_apply_anchor = False
         self._commands: queue.Queue = queue.Queue()
         self._map_load: dict = {
             "state": "idle",
@@ -629,18 +615,6 @@ class RobotState:
             "queued", "sending", "active", "canceling")
         return goal
 
-    def set_mapping_anchor(self, anchor: list[float], apply: bool) -> None:
-        with self._lock:
-            self._mapping_anchor = (
-                [float(anchor[0]), float(anchor[1]), float(anchor[2])]
-                if anchor else None)
-            self._mapping_apply_anchor = bool(apply and anchor)
-
-    def clear_mapping_anchor(self) -> None:
-        with self._lock:
-            self._mapping_anchor = None
-            self._mapping_apply_anchor = False
-
     def request_initialpose(self, x: float, y: float, yaw: float) -> None:
         self._commands.put((
             "initialpose", {"x": float(x), "y": float(y),
@@ -669,9 +643,6 @@ class RobotState:
             if self._nav2_rx is None or now - self._nav2_rx > 3.0:
                 nav2_active = None
             publishers = list(self._map_publishers)
-            mapping_anchor = (
-                list(self._mapping_anchor) if self._mapping_anchor else None)
-            mapping_apply_anchor = self._mapping_apply_anchor
 
         # Compose map -> odom and odom -> base_link into a live map pose. This
         # keeps the marker moving smoothly even when AMCL is not republishing
@@ -731,27 +702,6 @@ class RobotState:
             mode = "idle"
         else:
             mode = "unknown"
-
-        # New maps are built in a SLAM frame whose origin is the robot start.
-        # When the API starts a new map it records the pre-mapping pose; shift
-        # the live map metadata and pose into that old map frame for the UI.
-        if mode == "mapping" and mapping_apply_anchor and mapping_anchor:
-            if active_map is not None and active_map.get("origin"):
-                ox, oy, oyaw = active_map["origin"]
-                nx, ny, nyaw = _transform_pose(
-                    mapping_anchor, ox, oy, oyaw)
-                active_map["origin"] = [nx, ny, nyaw]
-            if pose is not None and pose.get("position"):
-                px, py, pyaw = _transform_pose(
-                    mapping_anchor,
-                    pose["position"]["x"], pose["position"]["y"],
-                    pose.get("yaw") or 0.0)
-                pose["position"]["x"] = px
-                pose["position"]["y"] = py
-                pose["yaw"] = pyaw
-                qx, qy, qz, qw = _yaw_to_quat(pyaw)
-                pose["orientation"] = {
-                    "x": qx, "y": qy, "z": qz, "w": qw}
 
         localized = (
             mode in ("navigation", "mapping")

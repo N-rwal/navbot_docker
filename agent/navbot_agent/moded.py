@@ -51,12 +51,9 @@ def status() -> dict:
     return _request("/status", None, timeout=8)
 
 
-def start_mapping(name: str, expand: bool,
-                  anchor: list[float] | None = None) -> dict:
-    payload = {"name": name, "expand": expand}
-    if anchor:
-        payload["anchor"] = anchor
-    return _request("/mapping/start", payload, timeout=150)
+def start_mapping(name: str, expand: bool) -> dict:
+    return _request("/mapping/start",
+                    {"name": name, "expand": expand}, timeout=150)
 
 
 def stop_mapping(name: str | None = None) -> dict:

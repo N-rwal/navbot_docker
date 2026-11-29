@@ -322,19 +322,10 @@ def start_mapping(payload: MappingRequest, request: Request) -> dict:
     if snapshot.get("mode") == "mapping":
         raise HTTPException(
             status_code=409, detail="mapping is already active")
-    anchor = None
-    pose = snapshot.get("pose")
-    if pose and pose.get("position") is not None and pose.get("yaw") is not None:
-        anchor = [
-            float(pose["position"]["x"]),
-            float(pose["position"]["y"]),
-            float(pose["yaw"]),
-        ]
     try:
-        result = moded.start_mapping(name, payload.expand, anchor)
+        result = moded.start_mapping(name, payload.expand)
     except moded.ModedError as exc:
         raise _moded_error(exc) from exc
-    robot.set_mapping_anchor(anchor, apply=not payload.expand)
     return result
 
 
@@ -346,7 +337,6 @@ def stop_mapping(request: Request,
         result = moded.stop_mapping(payload.name if payload else None)
     except moded.ModedError as exc:
         raise _moded_error(exc) from exc
-    robot.clear_mapping_anchor()
     return result
 
 
