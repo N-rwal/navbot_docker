@@ -179,7 +179,7 @@ controller_server:
         trajectory_point_step: 4
         threshold_to_consider: 0.5
         offset_from_furthest: 20
-        use_path_orientations: true
+        use_path_orientations: false
       PathFollowCritic:
         enabled: true
         cost_power: 1
@@ -192,7 +192,7 @@ controller_server:
         cost_weight: 5.0
         offset_from_furthest: 4
         threshold_to_consider: 0.5
-        max_angle_to_furthest: 1.0
+        max_angle_to_furthest: 0.5
         mode: 0
       TwirlingCritic:
         enabled: true

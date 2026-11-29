@@ -424,8 +424,7 @@ avoid the unit and your shell both driving the same project.
 - Local planner is MPPI at `controller_frequency: 5.0`, holonomic/omni
   (`motion_model: Omni`, `model_dt: 0.2`, `time_steps: 15`,
   `batch_size: 4000`, `vx_min: 0.0`, `vx_max/vy_max/wz_max = 0.5/0.15/1.2`,
-  TwirlingCritic, `PathAlignCritic.use_path_orientations: true`,
-  `PathAngleCritic` weight 5). MPPI requires
+  TwirlingCritic, `PathAngleCritic` weight 5, forward preference, 0.5 rad threshold). MPPI requires
   `model_dt <= 1/controller_frequency`. The low lateral limit makes longer
   paths rotate to face the path rather than strafe sideways.
   Goal tolerance is `0.10/0.20`; progress radius 0.5. Costmaps use

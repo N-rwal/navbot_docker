@@ -280,7 +280,7 @@ Common knobs:
 - nav2: `controller_server.FollowPath` (MPPI, holonomic/omni at 5 Hz,
   `model_dt 0.2`, `time_steps 15`, `batch_size 4000`, `vx_min 0.0`,
   `vx_max/vy_max/wz_max = 0.5/0.15/1.2`, TwirlingCritic,
-  `PathAlignCritic.use_path_orientations: true`, `PathAngleCritic` weight 5,
+  `PathAngleCritic` weight 5 (forward preference, 0.5 rad threshold),
   `PreferForwardCritic` weight 6), `robot_radius: 0.15` (30 cm diameter),
   `inflation_radius: 0.30`, goal `0.10/0.20`, `velocity_smoother`
   `[0.5, 0.15, 1.2]`. Lateral speed is deliberately limited so longer paths

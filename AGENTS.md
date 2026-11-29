@@ -162,7 +162,7 @@ Laptop RViz: `export ROS_DOMAIN_ID=0 ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`.
   full precision (rounded values can be "malformed").
 - nav2 and teleop both publish `/cmd_vel`; no `twist_mux` yet.
 - `velocity_smoother` now allows `[0.5, 0.15, 1.2]`; the low lateral limit and
-  MPPI `PathAlignCritic.use_path_orientations: true` / stronger `PathAngleCritic`
+  MPPI `PathAngleCritic` forward preference / stronger weights
   make longer paths face the path instead of strafing the whole way.
 - MPPI is sensitive to sample count/horizon: 1k samples + 40 steps + tight
   goals produced erratic strafing. Config now follows the nav2 omni example
