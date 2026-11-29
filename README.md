@@ -196,6 +196,7 @@ curl -s http://10.8.0.65:8080/api/v1/status | python3 -m json.tool
 | `POST /api/v1/initialpose` | `{x,y,yaw}` -> AMCL `/initialpose` (normalized quaternion) |
 | `GET /api/v1/map/live.png` | current `/map` as PNG, for live mapping in the UI |
 | `POST /api/v1/maps/{name}/load` | live `map_server/load_map`; re-seed AMCL afterwards |
+| `DELETE /api/v1/maps/{name}` | delete a non-active map's YAML/PGM/DB; `navbot_map` is reserved |
 | `GET /api/v1/mapping` | host helper session/container status |
 | `POST /api/v1/mapping/start` | `{name, expand}`: new RTAB-Map map or extend an existing DB |
 | `POST /api/v1/mapping/stop` | save the map, stop mapping, restart navigation |
