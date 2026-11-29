@@ -1,0 +1,18 @@
+[Unit]
+Description=navbot map mode helper (localhost allowlisted compose transitions)
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=simple
+User=vrtb
+Group=vrtb
+SupplementaryGroups=docker
+WorkingDirectory=/home/vrtb/navbot_docker
+Environment=NAVBOT_PROJECT_DIR=/home/vrtb/navbot_docker
+ExecStart=/usr/bin/python3 /home/vrtb/navbot_docker/scripts/navbot-moded.py
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

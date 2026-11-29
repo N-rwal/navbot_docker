@@ -6,3 +6,6 @@ data/
 *.pyc
 __pycache__/
 .ros/
+.env
+.env.*
+!.env.example

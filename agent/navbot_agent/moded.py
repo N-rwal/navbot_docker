@@ -1,0 +1,64 @@
+"""Client for the localhost navbot-moded host helper.
+
+The helper owns docker compose mode transitions (mapping start/stop) and runs
+outside this container so the agent never needs docker.sock.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import urllib.error
+import urllib.request
+
+BASE_URL = os.environ.get(
+    "NAVBOT_MODED_URL", "http://127.0.0.1:8091").rstrip("/")
+
+
+class ModedError(Exception):
+    def __init__(self, status: int, detail: str):
+        super().__init__(detail)
+        self.status = status
+        self.detail = detail
+
+
+def _request(path: str, payload: dict | None, timeout: float) -> dict:
+    data = None if payload is None else json.dumps(payload).encode()
+    request = urllib.request.Request(
+        BASE_URL + path,
+        data=data,
+        headers={"Content-Type": "application/json"},
+        method="POST" if data is not None else "GET",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read().decode())
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode(errors="replace")
+        try:
+            detail = json.loads(detail).get("error", detail)
+        except (ValueError, AttributeError):
+            pass
+        raise ModedError(exc.code, detail) from exc
+    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        raise ModedError(
+            503, f"map mode helper unavailable ({exc})") from exc
+    except (ValueError, json.JSONDecodeError) as exc:
+        raise ModedError(502, f"invalid helper response: {exc}") from exc
+
+
+def status() -> dict:
+    return _request("/status", None, timeout=8)
+
+
+def start_mapping(name: str, expand: bool,
+                  anchor: list[float] | None = None) -> dict:
+    payload = {"name": name, "expand": expand}
+    if anchor:
+        payload["anchor"] = anchor
+    return _request("/mapping/start", payload, timeout=150)
+
+
+def stop_mapping(name: str | None = None) -> dict:
+    payload = {"name": name} if name else {}
+    return _request("/mapping/stop", payload, timeout=150)

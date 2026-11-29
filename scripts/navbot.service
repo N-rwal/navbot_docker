@@ -1,5 +1,5 @@
 [Unit]
-Description=Navbot ROS 2 Docker stack (bringup + localization + navigation)
+Description=Navbot ROS 2 Docker stack (bringup + localization + navigation + agent)
 Requires=docker.service
 After=docker.service network-online.target time-sync.target
 Wants=network-online.target time-sync.target

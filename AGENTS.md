@@ -15,8 +15,10 @@ stack on the Raspberry Pi 5). Keep secrets out (repo is public).
 
 - One image `navbot:jazzy` (ROS 2 Jazzy base + RTAB-Map + imu-tools + nav2 +
   robot_localization). Compose services: `bringup`, `localization`,
-  `navigation` (profile `nav`; started at boot by `navbot.service`), and
-  `mapping` (profile `mapping`; manual RTAB-Map SLAM session, no restart).
+  `navigation` (profile `nav`; started at boot by `navbot.service`), `agent`
+  (profile `nav`; HTTP API on `:8080`, own image
+  `navbot-agent:jazzy`), and `mapping` (profile `mapping`; manual RTAB-Map SLAM
+  session, no restart).
 - `src/navbot_docker_bringup/{config,launch}` are bind-mounted read-only over the
   installed image paths, so YAML/launch edits apply on
   `docker compose restart <service>` without a rebuild.
@@ -41,6 +43,22 @@ stack on the Raspberry Pi 5). Keep secrets out (repo is public).
   SLAM = `slam:=true` + `static_map:=false`. Do not run both map publishers.
 - Command chain: controller/behaviors -> `cmd_vel_nav` -> velocity_smoother ->
   `/cmd_vel` -> STM32 driver.
+- `agent`: FastAPI + one rclpy node (`/status`, `/pose`, `/maps`, previews,
+  `POST /goal`, `POST /cancel`, map load, mapping start/stop). Pose is composed
+  from `/tf` so a UI can poll at 2 Hz; goals use the local `NavigateToPose`
+  action and cancel also publishes a brief zero `/cmd_vel`.
+  `docker/Dockerfile.agent` is `FROM navbot:jazzy` + pip FastAPI/uvicorn, so it
+  does not need a colcon rebuild. No `docker.sock`; modes are inferred from ROS,
+  not Docker. Auth is off unless `NAVBOT_API_TOKEN` is set in `.env`
+  (gitignored); recommend enabling it now that `/goal` moves the robot. CORS
+  origins come from `NAVBOT_API_CORS_ORIGINS` (a reverse proxy makes it
+  unnecessary).
+- `navbot-moded`: host systemd helper (`127.0.0.1:8091`, runs as `vrtb` with
+  docker group). It owns allowlisted `docker compose` mapping start/stop/save;
+  the agent calls it over localhost. Session state is
+  `/tmp/navbot-moded-session.json`. The mapping container gets
+  `NAVBOT_MAP_DB=/root/.ros/maps/<name>.db`; `navbot_map` uses
+  `/root/.ros/navbot_rtabmap.db`.
 - `network_mode: host`, `ipc: host`, DDS `ROS_DOMAIN_ID=0`,
   `ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`.
 
@@ -55,6 +73,11 @@ docker compose logs -f --tail=50 navigation
 docker compose restart navigation                # reload nav2 YAML (mounted)
 docker compose restart localization              # reload ekf.yaml / mode
 docker compose build                             # only for node source/Dockerfile
+docker compose build agent                       # after navbot:jazzy exists
+docker compose --profile nav up -d agent         # HTTP API on :8080
+docker compose logs -f agent
+sudo systemctl status navbot-moded --no-pager    # host map helper
+curl -s http://127.0.0.1:8091/healthz
 sudo systemctl restart navbot                    # recreate containers via unit
 docker compose --profile nav down
 
@@ -102,12 +125,45 @@ Laptop RViz: `export ROS_DOMAIN_ID=0 ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`.
   `/odom` and owns the TF. Never run both at once.
 - `compose.yaml` currently pins `use_ekf:=false` (lidar-only) for IMU-fusion
   debugging; flip it back to `true` to re-enable the EKF.
+- `/amcl_pose` is latched (RELIABLE + TRANSIENT_LOCAL). The agent must subscribe
+  with matching durability and compute pose age from the header stamp, otherwise
+  a stale pose looks fresh on startup.
+- AMCL only runs an update (and republishes `/amcl_pose`) after `update_min_d` /
+  `update_min_a`, so pose age grows on a stationary robot. The agent derives
+  `localized` from fresh `map→odom` TF, not from `/amcl_pose` age.
+- `ros2 node list` is flaky on this Pi (Wi-Fi/Fast DDS); prefer topic/service
+  checks. The agent uses `/map` publisher info + the read-only
+  `/lifecycle_manager_navigation/is_active` Trigger instead.
+- Agent resource use with TF pose + 2 Hz UI polling: ~7-8% of one core, ~75 MB
+  RSS (`docker stats`; exec'd `ros2` CLI probes count against the container).
 - `goal_pose_bridge` maps `/goal_pose` -> `NavigateToPose`. Jazzy's action goal
   field is `goal.pose` (not `goal.goal`). Use RViz "2D Goal Pose", not the nav2
   panel, from a non-Jazzy PC.
+- The agent owns its own `NavigateToPose` client (not the bridge). It rejects a
+  new goal while one is queued/active; cancel first. There is still no
+  `twist_mux`, so treat `/goal` as supervised motion.
+- New maps are anchored to the pre-mapping pose: the agent captures the current
+  map pose when starting a new map, shifts the live map metadata/pose into that
+  frame, and the helper shifts the saved YAML origin the same way. Expand maps
+  keep their existing frame.
+- Map files are under `data/localization`; new maps under `maps/`. A map is
+  `expandable` only if its RTAB-Map DB exists (`navbot_map` ->
+  `navbot_rtabmap.db`, others -> `maps/<name>.db`). Stop & save runs
+  `map_saver_cli` (retries with a 20 s subscription timeout), stops the
+  `mapping` profile, and restarts localization/navigation; re-seed AMCL with
+  **Set pose** afterwards.
+- Live mapping is available at `GET /api/v1/map/live.png` (agent renders the
+  current OccupancyGrid). The UI shows it during `mode=mapping`; RViz is optional.
+- Mode inference prioritizes the nav2 lifecycle state over `/map` publisher
+  discovery, because stopped containers' publisher endpoints can linger in DDS
+  and otherwise make `mode` look like `navigation` during mapping.
+- AMCL's `initialpose` validator rejects quaternions whose norm differs from 1
+  by >=1e-4. If publishing manually, compute `z=sin(yaw/2), w=cos(yaw/2)` with
+  full precision (rounded values can be "malformed").
 - nav2 and teleop both publish `/cmd_vel`; no `twist_mux` yet.
-- `velocity_smoother` previously capped `vy` at 0 (killed omni strafe). It now
-  allows `[0.5, 0.5, 0.9]`. Keep `vy` non-zero for the omni base.
+- `velocity_smoother` now allows `[0.5, 0.15, 1.2]`; the low lateral limit and
+  MPPI `PathAlignCritic.use_path_orientations: true` / stronger `PathAngleCritic`
+  make longer paths face the path instead of strafing the whole way.
 - MPPI is sensitive to sample count/horizon: 1k samples + 40 steps + tight
   goals produced erratic strafing. Config now follows the nav2 omni example
   (5 Hz, `model_dt 0.2`, `time_steps 15`, `batch_size 4000`, goal `0.10/0.20`,
@@ -135,5 +191,6 @@ Laptop RViz: `export ROS_DOMAIN_ID=0 ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`.
   0.15 (30 cm diameter) and inflation 0.30 (center approaches ~0.30 m from
   walls; 0.8 m gaps are comfortable).
 - Add `twist_mux` to arbitrate teleop vs nav2.
-- Validate/tune MPPI Omni strafing (sign + velocity limits) on the base.
+- Validate path-facing on longer real trajectories; increase `vy_max` only if
+  tight-space strafing needs it.
 - Consider a USB SSD for Docker data-root (SD card is the bottleneck).

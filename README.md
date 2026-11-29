@@ -20,6 +20,11 @@ A `goal_pose_bridge` node in the navigation container maps the standard
 `/goal_pose` (`geometry_msgs/PoseStamped`) to nav2's `NavigateToPose` action, so
 a newer-distro PC can send goals despite the `nav2_msgs` action layout change.
 
+A small `agent` service exposes the same stack over HTTP/JSON
+(`navbot-agent`, port 8080): live pose, status, maps, PNG previews, and
+goal/cancel actions. It uses one small `rclpy` node (no rosbridge) and has no
+access to `docker.sock`.
+
 ## Architecture
 
 ### Services (`compose.yaml`)
@@ -29,6 +34,7 @@ a newer-distro PC can send goals despite the `nav2_msgs` action layout change.
 | `bringup` | LD06 driver, Yahboom IMU driver + Madgwick, STM32 motor driver, static `base_link→laser` and `base_link→imu_link` | `/scan`, `/imu/data_raw`, `/imu/data`, `/imu/mag`, `/tf_static`; subscribes `/cmd_vel` |
 | `localization` | `rtabmap_odom/icp_odometry`, optional `robot_localization/ekf_node` (+ `rtabmap_slam/rtabmap` when `slam:=true`) | `/odom` + `odom→base_link` (ICP, or EKF when `use_ekf:=true`); with `slam:=true`: `map→odom` + `/map` |
 | `navigation` | `map_server`, `amcl`, nav2 `controller_server`, `planner_server`, `behavior_server`, `bt_navigator`, `velocity_smoother`, `goal_pose_bridge` | `/map` (static), `map→odom` (AMCL), costmaps, nav2 actions; `/cmd_vel` (smoothed); subscribes `/goal_pose` |
+| `agent` | `navbot_agent` (FastAPI + one rclpy node; `docker/Dockerfile.agent`) | HTTP on `:8080`: status, live pose, maps/previews, goal/cancel; no Docker access |
 
 ### TF tree (static mode)
 
@@ -164,6 +170,80 @@ To send a goal from a laptop on a **different ROS distro**, use RViz's
 "Nav2 Goal" sends the `nav2_msgs` action directly, which is not wire-compatible
 across distro versions.
 
+## HTTP API
+
+The `agent` service is an HTTP/JSON facade (FastAPI + one `rclpy` node). It
+publishes a live map pose (composed from `map→odom` and `odom→base_link`), so a
+UI can poll `/status` at 2 Hz and draw the robot on a map preview. No
+rosbridge, no `docker.sock`, no per-request `ros2` CLI calls.
+
+```bash
+docker compose build agent             # after navbot:jazzy exists
+docker compose --profile nav up -d agent
+docker compose logs -f agent
+curl -s http://10.8.0.65:8080/api/v1/status | python3 -m json.tool
+```
+
+| Endpoint | Description |
+|---|---|
+| `GET /api/v1/healthz` | liveness (no auth) |
+| `GET /api/v1/status` | mode, nav2 active, localized, live pose, map, topic/TF ages, goal state |
+| `GET /api/v1/pose` | map pose (TF-composed, falls back to AMCL), yaw, age |
+| `GET /api/v1/maps` | map YAML metadata + `preview_url` |
+| `GET /api/v1/maps/{name}/preview.png` | cached PGM→PNG preview |
+| `POST /api/v1/goal` | `202` + `{x,y,yaw,frame}`; rejects unless navigation is active, localized, idle and inside the map |
+| `POST /api/v1/cancel` (alias `/stop`) | cancel the active goal + brief zero-`cmd_vel` burst |
+| `POST /api/v1/initialpose` | `{x,y,yaw}` -> AMCL `/initialpose` (normalized quaternion) |
+| `GET /api/v1/map/live.png` | current `/map` as PNG, for live mapping in the UI |
+| `POST /api/v1/maps/{name}/load` | live `map_server/load_map`; re-seed AMCL afterwards |
+| `GET /api/v1/mapping` | host helper session/container status |
+| `POST /api/v1/mapping/start` | `{name, expand}`: new RTAB-Map map or extend an existing DB |
+| `POST /api/v1/mapping/stop` | save the map, stop mapping, restart navigation |
+| `GET /openapi.json`, `/docs` | OpenAPI schema and docs |
+
+- `mode` is inferred from `/map` publishers + the nav2 lifecycle service
+  (`navigation`, `mapping`, `idle`); Docker itself is not queried.
+- Pose is composed from `/tf` (`map→odom` + `odom→base_link`) at the TF rate;
+  `/amcl_pose` is only a fallback because AMCL republishes it after
+  `update_min_d`/`update_min_a`. AMCL resets to `(0,0)` on a navigation restart,
+  so re-seed `/initialpose`.
+- `localized` means a fresh `map→odom` TF (AMCL in static mode, RTAB-Map in
+  SLAM mode). `topics.amcl_age_s` can grow while a stationary robot is still
+  localized.
+- Goals are rejected while another goal is active; use `/cancel` first. Cancel
+  also publishes zero velocity for ~1 s (no `twist_mux` yet). The agent never
+  publishes non-zero motion itself.
+- `topics.*_age_s` and `tf.*_age_s` surface stale data (the latched pose uses
+  its header stamp, not the time the agent received it; `map_age_s` is only set
+  for live SLAM/mapping maps).
+- Saved-map previews are rendered from PGM with the Python stdlib and cached in
+  `/tmp`. During mapping/navigation, `/map/live.png` renders the current
+  OccupancyGrid, so the UI can show live mapping without RViz (the UI refreshes
+  it about once per second).
+- `POST /initialpose` normalizes the yaw quaternion. The UI **Set pose** button
+  click-drags a position+heading on the map and publishes it; use it after map
+  load or a mapping stop.
+- Maps are exported as YAML/PGM under `data/localization` (new maps under
+  `data/localization/maps/`). New maps are anchored to the robot's current
+  map pose: live mapping shows the pre-mapping coordinates and the saved YAML
+  origin is shifted accordingly (expand keeps the existing frame). Each
+  new/expanded map also has an RTAB-Map DB;
+  `GET /maps` reports `db` and `expandable` so the UI only offers **Expand**
+  where a DB exists.
+- Mapping needs the host helper `navbot-moded` (systemd, bound to
+  `127.0.0.1:8091`). It allowlists `docker compose` transitions; the agent never
+  gets `docker.sock`. Start saves nothing; **Stop & save** runs
+  `map_saver_cli`, stops the `mapping` profile, and restarts
+  localization/navigation. Re-seed AMCL after the navigation restart.
+- The UI side **Maps** drawer lists maps, loads a selected map, creates a new
+  map, expands an expandable map, and shows Stop while mapping.
+
+Auth is **off** by default (LAN/WireGuard only). Because `/goal` moves the robot,
+set `NAVBOT_API_TOKEN` in `.env` before exposing the API beyond a trusted LAN;
+a reverse proxy/UI can add the bearer header server-side. `NAVBOT_API_CORS_ORIGINS`
+is only needed for a browser UI that calls the agent directly. `.env` is
+gitignored.
+
 ## Configuration
 
 | File | Purpose |
@@ -176,6 +256,11 @@ across distro versions.
 | `src/navbot_docker_bringup/config/imu_filter_param.yaml` | Madgwick (ENU, mag on) |
 | `src/navbot_docker_bringup/config/ekf.yaml` | EKF sources/frames (ICP + IMU) |
 | `src/navbot_docker_bringup/config/nav2_params.yaml` | AMCL, map_server, costmaps/planner/controller/limits |
+| `agent/navbot_agent/` | HTTP API (FastAPI app, rclpy state cache, TF pose, goal/cancel, map previews) |
+| `docker/Dockerfile.agent` | agent image (`FROM navbot:jazzy` + FastAPI/uvicorn) |
+| `.env.example` | agent token/CORS/port knobs (copy to `.env`, gitignored) |
+| `scripts/navbot-moded.py` | localhost allowlisted mapping mode/save helper |
+| `scripts/navbot-moded.service` | systemd unit for `navbot-moded` (as `vrtb`) |
 | `compose.yaml` | services, launch args, DDS env, device/data mounts |
 
 `config/` and `launch/` are bind-mounted read-only over the installed image
@@ -194,9 +279,13 @@ Common knobs:
   map origin), `laser_max_range`.
 - nav2: `controller_server.FollowPath` (MPPI, holonomic/omni at 5 Hz,
   `model_dt 0.2`, `time_steps 15`, `batch_size 4000`, `vx_min 0.0`,
-  `vx_max/vy_max/wz_max = 0.5/0.5/0.9`, TwirlingCritic), `robot_radius: 0.15`
-  (30 cm diameter), `inflation_radius: 0.30`, goal `0.10/0.20`,
-  `velocity_smoother` `[0.5, 0.5, 0.9]`. The center can approach ~0.30 m from
+  `vx_max/vy_max/wz_max = 0.5/0.15/1.2`, TwirlingCritic,
+  `PathAlignCritic.use_path_orientations: true`, `PathAngleCritic` weight 5,
+  `PreferForwardCritic` weight 6), `robot_radius: 0.15` (30 cm diameter),
+  `inflation_radius: 0.30`, goal `0.10/0.20`, `velocity_smoother`
+  `[0.5, 0.15, 1.2]`. Lateral speed is deliberately limited so longer paths
+  rotate to face the path instead of strafing sideways. The center can approach
+  ~0.30 m from
   walls (body edge ~0.15 m); 0.8 m gaps are comfortable.
 - Motor floor: the body-velocity floor is **off** (`min_linear/min_angular 0`);
   it caused nav2 to lurch/strafe. If the base stalls at low commands, set a
@@ -226,6 +315,8 @@ plain install (not `--symlink-install` + `rm build`); DDS over Wi-Fi needs
 ```
 compose.yaml
 docker/Dockerfile, entrypoint.sh
+docker/Dockerfile.agent       # HTTP agent image
+agent/navbot_agent/           # FastAPI app + one rclpy node + PGM previews
 src/
   ld06/                      # LD06 driver (ROS package name: ldlidar)
   imu_ros2_device/           # Yahboom serial IMU driver (accel in m/s^2)
@@ -234,15 +325,20 @@ src/
 third_party/YbImuLib/        # Yahboom vendor python lib (pip-installed in image)
 scripts/udev/                # device symlink rules
 scripts/install_udev.sh
+scripts/navbot-moded.py      # mapping start/stop/save host helper
+scripts/navbot-moded.service
 docs/                        # operations + troubleshooting
 ```
 
 ## Roadmap
 
+- **HTTP API Phase 5**: job IDs/SSE, auth/rate-limit hardening, and optional
+  live map push (WebSocket/SSE) instead of the 1 Hz PNG refresh.
 - **nav2 tuning**: validate MPPI speeds/accels and costmap inflation against
   the real base; tune `velocity_smoother` limits to the STM32 gains.
-- **Omni tuning**: MPPI runs `motion_model: Omni` (`vy_max: 0.15`); verify the
-  strafe sign/direction on the real base and tune the lateral limits.
+- **Omni tuning**: lateral speed is limited (`vy_max: 0.15`) with path-facing
+  critics enabled; verify on longer real paths and tune the lateral limit if
+  tight spaces need more strafing.
 - **teleop vs nav2**: both publish `/cmd_vel`; add `twist_mux` to arbitrate.
 - **IMU caveat**: the Yahboom gyro dead-bands at rest (reports 0 below a small
   rate) and reports real rates while moving; rely on ICP for slow motion.

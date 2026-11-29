@@ -1,5 +1,13 @@
 name: navbot
 
+# ROS 2 / DDS environment shared by every service (including the HTTP agent).
+x-ros-env: &ros-env
+  ROS_DOMAIN_ID: "0"
+  ROS_AUTOMATIC_DISCOVERY_RANGE: "SUBNET"
+  RMW_IMPLEMENTATION: rmw_fastrtps_cpp
+  RCUTILS_COLORIZED_OUTPUT: "1"
+  ROS_LOG_DIR: /tmp/roslog
+
 # Shared settings for every ROS 2 service.
 # - Host networking so DDS discovery works between containers and the laptop.
 # - ipc: host + large shared memory for Fast DDS.
@@ -11,12 +19,7 @@ x-ros: &ros
   # `navbot.service` systemd unit (see scripts/navbot.service) also runs
   # `docker compose --profile nav up -d` at boot and waits for the serial devices.
   restart: unless-stopped
-  environment:
-    ROS_DOMAIN_ID: "0"
-    ROS_AUTOMATIC_DISCOVERY_RANGE: "SUBNET"
-    RMW_IMPLEMENTATION: rmw_fastrtps_cpp
-    RCUTILS_COLORIZED_OUTPUT: "1"
-    ROS_LOG_DIR: /tmp/roslog
+  environment: *ros-env
 
 # Config/launch are bind-mounted over the installed copies so edits apply with
 # `docker compose restart <service>` instead of a full image rebuild.
@@ -68,7 +71,8 @@ services:
       - ./data/localization:/root/.ros
       - ./src/navbot_docker_bringup/config:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/config:ro
       - ./src/navbot_docker_bringup/launch:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/launch:ro
-    command: ros2 launch navbot_docker_bringup localization.launch.py slam:=true use_ekf:=false
+    # NAVBOT_MAP_DB is set by the host navbot-moded helper (per-map DB).
+    command: ros2 launch navbot_docker_bringup localization.launch.py slam:=true use_ekf:=false database_path:=${NAVBOT_MAP_DB:-/root/.ros/navbot_rtabmap.db}
 
   # nav2 planner/controller/BT. Static-map mode by default (map_server loads
   # data/localization/navbot_map.yaml + AMCL). Started at boot by navbot.service
@@ -83,3 +87,37 @@ services:
       - ./src/navbot_docker_bringup/config:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/config:ro
       - ./src/navbot_docker_bringup/launch:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/launch:ro
     command: ros2 launch navbot_docker_bringup navigation.launch.py
+
+  # HTTP/JSON agent: pose/status, maps + live map, goals, mapping control.
+  # Kept in the `nav` profile so navbot.service starts it at boot. It has no
+  # docker.sock; mapping transitions go through the host navbot-moded helper.
+  # Build it after navbot:jazzy exists:  docker compose build agent
+  agent:
+    <<: *ros
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.agent
+    image: navbot-agent:jazzy
+    container_name: navbot-agent
+    profiles: ["nav"]
+    volumes:
+      - ./data/localization:/data:ro
+    environment:
+      <<: *ros-env
+      NAVBOT_MAPS_DIR: /data
+      NAVBOT_MODED_URL: ${NAVBOT_MODED_URL:-http://127.0.0.1:8091}
+      NAVBOT_API_PORT: "8080"
+      NAVBOT_API_TOKEN: ${NAVBOT_API_TOKEN:-}
+      NAVBOT_API_CORS_ORIGINS: ${NAVBOT_API_CORS_ORIGINS:-}
+      NAVBOT_ENABLE_TF: ${NAVBOT_ENABLE_TF:-1}
+      NAVBOT_PREVIEW_CACHE: /tmp/navbot-previews
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/v1/healthz', timeout=2).read()"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

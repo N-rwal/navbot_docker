@@ -1,0 +1,143 @@
+"""Response models for the read-only API (OpenAPI-friendly)."""
+
+from __future__ import annotations
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class Vec3(BaseModel):
+    x: float
+    y: float
+    z: float = 0.0
+
+
+class Quaternion(BaseModel):
+    x: float
+    y: float
+    z: float
+    w: float
+
+
+class PoseInfo(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    frame_id: str | None = None
+    stamp: float | None = None
+    position: Vec3 | None = None
+    orientation: Quaternion | None = None
+    yaw: float | None = None
+    covariance: list[float] | None = None
+    age_s: float | None = None
+    localized: bool = False
+    source: str = "amcl"
+
+
+class ActiveMap(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    name: str | None = None
+    frame_id: str | None = None
+    width: int | None = None
+    height: int | None = None
+    resolution: float | None = None
+    origin: list[float] | None = None
+    load_time: float | None = None
+    age_s: float | None = None
+
+
+class MapInfo(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    name: str
+    yaml: str
+    image: str | None = None
+    resolution: float | None = None
+    width: int | None = None
+    height: int | None = None
+    origin: list[float] | None = None
+    negate: bool = False
+    mtime: float | None = None
+    preview_url: str | None = None
+    preview_available: bool = False
+    db: str | None = None
+    expandable: bool = False
+
+
+class MapsResponse(BaseModel):
+    maps: list[MapInfo]
+
+
+class TopicsInfo(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    scan_age_s: float | None = None
+    odom_age_s: float | None = None
+    amcl_age_s: float | None = None
+    map_age_s: float | None = None
+
+
+class GoalInfo(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    state: str = "idle"
+    active: bool = False
+    goal_id: str | None = None
+    x: float | None = None
+    y: float | None = None
+    yaw: float | None = None
+    frame: str = "map"
+    distance_remaining: float | None = None
+    result_status: int | None = None
+    error: str | None = None
+    age_s: float | None = None
+
+
+class GoalRequest(BaseModel):
+    x: float
+    y: float
+    yaw: float = 0.0
+    frame: str = "map"
+
+
+class PoseRequest(BaseModel):
+    x: float
+    y: float
+    yaw: float = 0.0
+
+
+class MappingRequest(BaseModel):
+    name: str
+    expand: bool = False
+
+
+class MappingStopRequest(BaseModel):
+    name: str | None = None
+
+
+class MapLoadInfo(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    state: str = "idle"
+    active: bool = False
+    name: str | None = None
+    error: str | None = None
+    age_s: float | None = None
+
+
+class StatusResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    mode: str
+    ros_ok: bool
+    nav2_active: bool | None = None
+    localized: bool = False
+    auth_enabled: bool = False
+    agent_version: str
+    uptime_s: float
+    pose: PoseInfo | None = None
+    map: ActiveMap | None = None
+    topics: TopicsInfo = Field(default_factory=TopicsInfo)
+    goal: GoalInfo = Field(default_factory=GoalInfo)
+    map_load: MapLoadInfo = Field(default_factory=MapLoadInfo)
+    map_publishers: list[str] = Field(default_factory=list)
+    tf: dict | None = None

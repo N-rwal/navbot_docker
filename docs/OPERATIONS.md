@@ -66,6 +66,140 @@ source /opt/ros/jazzy/setup.bash && source /ws/install/setup.bash
 ros2 node list
 ```
 
+## HTTP agent (pose, maps, goals)
+
+The `agent` service (profile `nav`, started at boot) serves an HTTP/JSON API on
+`0.0.0.0:8080`. It is FastAPI + one small `rclpy` node, with no rosbridge, no
+Docker socket and no per-request `ros2` CLI calls. Source is
+`agent/navbot_agent/`; image is `docker/Dockerfile.agent` (`FROM navbot:jazzy`
+plus FastAPI/uvicorn, no colcon rebuild).
+
+```bash
+cd ~/navbot_docker
+docker compose build agent
+docker compose --profile nav up -d agent
+docker compose logs -f agent
+curl -s http://127.0.0.1:8080/api/v1/healthz
+curl -s http://127.0.0.1:8080/api/v1/status | python3 -m json.tool
+curl -s http://127.0.0.1:8080/api/v1/pose
+curl -s http://127.0.0.1:8080/api/v1/maps
+curl -o /tmp/map.png http://127.0.0.1:8080/api/v1/maps/navbot_map/preview.png
+
+# goal at map x=0.5, y=0.0, facing +x; cancel with /cancel (alias /stop)
+curl -s -X POST -H 'Content-Type: application/json' \
+  -d '{"x":0.5,"y":0.0,"yaw":0.0,"frame":"map"}' \
+  http://127.0.0.1:8080/api/v1/goal
+curl -s -X POST http://127.0.0.1:8080/api/v1/cancel
+```
+
+| Endpoint | Notes |
+|---|---|
+| `/api/v1/healthz` | always unauthenticated |
+| `/api/v1/status` | mode, `nav2_active`, `localized`, live pose, active map, topic/TF ages, goal state |
+| `/api/v1/pose` | TF-composed map pose (falls back to `/amcl_pose`) |
+| `/api/v1/maps`, `/api/v1/maps/{name}/preview.png` | cached PGM→PNG; preview supports P5/P2 |
+| `POST /api/v1/goal` (`x,y,yaw,frame`) | `202` queued; rejects if not navigation/localized/active goal/outside map |
+| `POST /api/v1/cancel` (alias `/stop`) | cancel active goal + ~1 s zero-`cmd_vel` burst |
+| `POST /api/v1/initialpose` | `{x,y,yaw}` -> AMCL `/initialpose` (normalized quat) |
+| `GET /api/v1/map/live.png` | live `/map` as PNG (UI live mapping) |
+| `POST /api/v1/maps/{name}/load` | live `map_server/load_map`; re-seed AMCL after |
+| `GET /api/v1/mapping` | helper session + container status |
+| `POST /api/v1/mapping/start` | `{name, expand}`; new map or extend an existing DB |
+| `POST /api/v1/mapping/stop` | save map, stop mapping, restart navigation |
+| `/openapi.json`, `/docs` | schema/docs |
+
+- `mode` = `navigation` (map_server/AMCL), `mapping` (rtabmap publisher), `idle`
+  or `unknown`, inferred from `/map` publishers + the nav2 lifecycle service.
+- Pose comes from composing `/tf` (`map→odom` + `odom→base_link`), so a 2 Hz UI
+  gets a live marker. `/amcl_pose` only updates after `update_min_d` /
+  `update_min_a`, so `topics.amcl_age_s` grows while a stationary robot is still
+  localized. AMCL resets to `(0,0)` on a navigation restart; re-seed after one.
+- `localized` requires a fresh `map→odom` TF (AMCL or RTAB-Map).
+- Goals are rejected while another goal is active; cancel first. The agent never
+  publishes non-zero velocity itself. There is still no `twist_mux`, so teleop
+  and nav2 can both write `/cmd_vel`; keep the robot supervised.
+- `topics.amcl_age_s` uses the latched message header stamp; the TF ages come
+  from `/tf` (`map→odom`, `odom→base_link`) so a stuck AMCL shows up as stale.
+  `map_age_s` is only set for live SLAM/mapping maps (the static map is latched
+  and published once).
+- Auth is off by default. Because `/goal` moves the robot, set
+  `NAVBOT_API_TOKEN` in `.env` before exposing the API beyond a trusted LAN; a
+  reverse proxy/UI can add the bearer header server-side.
+  `NAVBOT_API_CORS_ORIGINS` is only needed if a browser calls the agent directly.
+  `.env` is gitignored.
+- A separate nginx LXC (`navui.home.arpa`) serves a small UI and proxies `/api/`
+  same-origin (no CORS needed); it resolves the robot via `rpi5.home.arpa`.
+- Agent source changes: `docker compose build agent` then
+  `docker compose --profile nav up -d agent` (compose changes:
+  `sudo systemctl restart navbot`).
+- Measured with TF pose + 2 Hz UI polling: ~7–8% of one core, ~75 MB RSS.
+  `docker stats` includes any `docker exec ... ros2` probes you run in that
+  container.
+
+## Map management (create / expand / select)
+
+Map files live in `data/localization` (new maps under `data/localization/maps/`).
+Each new/expanded map has an RTAB-Map DB next to its YAML/PGM; `GET /maps`
+reports `db` and `expandable`. `navbot_map` is backed by
+`navbot_rtabmap.db`; new maps use `maps/<name>.db`.
+
+Mapping and saving are host-side because they need `docker compose`. The
+systemd helper `navbot-moded` runs as `vrtb`, binds `127.0.0.1:8091`, and only
+exposes start/stop/save. The agent container has host networking and calls it;
+the agent still has no `docker.sock`.
+
+Install once on the robot (as `vrtb` with sudo):
+```bash
+cd ~/navbot_docker
+sudo cp scripts/navbot-moded.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now navbot-moded
+sudo systemctl status navbot-moded --no-pager
+curl -s http://127.0.0.1:8091/healthz
+```
+
+API workflow:
+```bash
+# create a new map: stops localization/navigation, starts RTAB-Map
+curl -s -X POST -H 'Content-Type: application/json' \
+  -d '{"name":"kitchen","expand":false}' \
+  http://127.0.0.1:8080/api/v1/mapping/start
+
+# drive with teleop, then stop: saves maps/kitchen.{yaml,pgm}, stops
+# mapping, and restarts localization + navigation
+curl -s -X POST -H 'Content-Type: application/json' \
+  -d '{"name":"maps/kitchen"}' \
+  http://127.0.0.1:8080/api/v1/mapping/stop
+
+# extend a map that has a DB
+curl -s -X POST -H 'Content-Type: application/json' \
+  -d '{"name":"maps/kitchen","expand":true}' \
+  http://127.0.0.1:8080/api/v1/mapping/start
+
+# load a map into the running map_server
+curl -s -X POST http://127.0.0.1:8080/api/v1/maps/maps/kitchen/load
+```
+
+- The `mapping` profile uses `database_path:=${NAVBOT_MAP_DB}`; `navbot-moded`
+  sets it per session. With no env it falls back to
+  `/root/.ros/navbot_rtabmap.db`.
+- **Stop & save** retries `map_saver_cli` (20 s subscription timeout) because
+  DDS discovery on the Pi can miss the first short window.
+- **Stop & save** runs `map_saver_cli` in `navbot-mapping`, stops that profile,
+  then starts `bringup`, `localization`, and `navigation`. `navbot.service` and
+  the helper both leave the agent running.
+- Mapping stop / navigation restart resets AMCL to its configured
+  `initial_pose` (0,0). Use the UI **Set pose** (click-drag position+heading) or
+  RViz **2D Pose Estimate** before sending goals. Loading a different map live
+  also effectively requires re-localization.
+- Live mapping is served by `GET /api/v1/map/live.png`: the agent renders the
+  current `/map` OccupancyGrid; the UI refreshes it about once per second and
+  overlays the TF pose. RViz is optional, not required for mapping.
+- The UI **Maps** drawer does the same operations: list/select, new map, expand,
+  and Stop & save.
+- `navbot-moded` session state is kept in `/tmp/navbot-moded-session.json`;
+  `/api/v1/mapping` exposes it (useful after a UI reload).
+
 ## Navigation modes
 
 - **Static (current default)**: `localization` runs with `slam:=false` (ICP
@@ -289,12 +423,15 @@ avoid the unit and your shell both driving the same project.
 - `ipc: host` is required for Fast DDS shared-memory transport.
 - Local planner is MPPI at `controller_frequency: 5.0`, holonomic/omni
   (`motion_model: Omni`, `model_dt: 0.2`, `time_steps: 15`,
-  `batch_size: 4000`, `vx_min: 0.0`, `vx_max/vy_max/wz_max = 0.5/0.5/0.9`,
-  TwirlingCritic). MPPI requires `model_dt <= 1/controller_frequency`.
+  `batch_size: 4000`, `vx_min: 0.0`, `vx_max/vy_max/wz_max = 0.5/0.15/1.2`,
+  TwirlingCritic, `PathAlignCritic.use_path_orientations: true`,
+  `PathAngleCritic` weight 5). MPPI requires
+  `model_dt <= 1/controller_frequency`. The low lateral limit makes longer
+  paths rotate to face the path rather than strafe sideways.
   Goal tolerance is `0.10/0.20`; progress radius 0.5. Costmaps use
   `robot_radius: 0.15` (30 cm diameter) and `inflation_radius: 0.30`: the
   center can approach ~0.30 m from walls (body edge ~0.15 m).
-- `velocity_smoother` allows `[0.5, 0.5, 0.9]`; keep the y (strafe) limit
+- `velocity_smoother` allows `[0.5, 0.15, 1.2]`; keep the y (strafe) limit
   non-zero, otherwise omni lateral motion is zeroed out.
 
 ## Low-speed buzz / minimum command
