@@ -45,6 +45,23 @@ drone stack (fork of `navbot_docker`). Keep secrets out (repo is public).
 - TF: `map→odom→base_link→laser`; `map→odom` from AMCL or RTAB-Map;
   `odom→base_link` from the EKF.
 
+## Deployment (current)
+
+- On the OPI: `navbot-agent` running (`drone-agent:jazzy`) on `:8080`; host
+  helper `navbot-moded.service` installed/enabled on `127.0.0.1:8091`.
+- UI: LXC 120 `navui` (`10.8.0.67` on trypticon), nginx static UI + `/api/`
+  proxy → `http://10.8.0.66:8080`.
+- Maps: saved to `data/localization/maps/<name>`; on **Stop & save**
+  `navbot-moded` promotes it to `data/localization/navbot_map.{yaml,pgm}`
+  (the default `navigation.launch.py` map) and restarts static nav.
+- A UI goal needs `mode=="navigation"` and `nav2_active==true`; otherwise it
+  shows "Navigation mode is required". Check
+  `curl http://10.8.0.66:8080/api/v1/status`.
+- **Resource pressure**: 1.4 GiB RAM / high CPU with ICP+nav2; `planner_server`
+  can miss heartbeats and nav2 drops. `docker compose restart navigation`
+  recovers; tune before long runs.
+- Full snapshot: `docs/SETUP.md`.
+
 ## FC / safety (bench)
 
 - External nav: `VISO_TYPE=1`, `EK3_SRC1_POSXY=6`, `EK3_SRC1_YAW=6`,

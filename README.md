@@ -10,6 +10,9 @@ resulting pose to ArduPilot as **external navigation (VisOdom)**, and runs
 **Nav2** for planar navigation. Velocity commands go to the FC in `GUIDED`; the
 FC holds altitude and does the attitude/rate stabilisation.
 
+> Current deployment snapshot (hosts, services, UI/API wiring, known issues):
+> [`docs/SETUP.md`](docs/SETUP.md).
+
 ## Architecture
 
 ### Services (`compose.yaml`, `name: drone`)
@@ -175,9 +178,11 @@ docs/
 
 ## Open items
 
+- **Stability under load**: OPI 2W (1.4 GiB) is tight running ICP + nav2;
+  `planner_server` can miss heartbeats and nav2 drops. Tune ICP rate / MPPI
+  batch / costmap rates before long runs.
 - Verify VisOdom prearm without `ARMING_SKIPCHK` (props off).
-- Save a first map, then bring up Nav2.
-- Build/start the agent (`docker compose build agent`) when the API is needed.
 - Altitude: bring up a rangefinder and switch `EK3_SRC1_POSZ=2`.
+- RC: not decoded yet (S.BUS/PPM); unused for MAVLink GUIDED.
 - Timesync/baud tuning (921600 was unreliable; 115200/230400 preferred).
-- Optional: LiDAR on OPI UART2 to drop the CP210x adapter and cable.
+- Optional: LiDAR on OPI UART2 (abandoned for now — signal-integrity issue).
