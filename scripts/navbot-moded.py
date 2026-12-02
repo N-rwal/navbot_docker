@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Localhost-only helper for navbot map mode transitions.
 
-Runs as `vrtb` (docker group) on the robot. The agent container has host
+Runs as `orangepi` (docker group) on the robot. The agent container has host
 networking and calls http://127.0.0.1:8091, so it never needs docker.sock.
 
 Allowed operations are only:
@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 PROJECT = Path(os.environ.get(
-    "NAVBOT_PROJECT_DIR", "/home/vrtb/navbot_docker")).resolve()
+    "NAVBOT_PROJECT_DIR", "/home/orangepi/drone_docker")).resolve()
 DATA = PROJECT / "data" / "localization"
 MAPS = DATA / "maps"
 SESSION_FILE = Path("/tmp/navbot-moded-session.json")

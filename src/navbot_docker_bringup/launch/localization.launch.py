@@ -58,15 +58,32 @@ def generate_launch_description():
         condition=IfCondition(use_ekf),
     )
 
-    # EKF fuses /odom_icp + /imu/data -> odom->base_link and /odom.
+    # EKF fuses /odom_icp + the FC IMU -> odom->base_link and /odom.
     ekf = Node(
         package='robot_localization',
         executable='ekf_node',
         name='ekf_filter_node',
         output='screen',
         parameters=[ekf_params],
-        remappings=[('odometry/filtered', '/odom')],
+        remappings=[
+            ('odometry/filtered', '/odom'),
+            ('imu/data', '/mavros/imu/data'),
+        ],
         condition=IfCondition(use_ekf),
+    )
+
+    # Feed the local EKF pose to ArduPilot as external navigation.
+    vision_bridge = Node(
+        package='drone_bridge',
+        executable='vision_bridge',
+        name='vision_bridge',
+        output='screen',
+        parameters=[{
+            'odom_topic': '/odom',
+            'imu_topic': '/mavros/imu/data',
+            'pose_topic': '/mavros/vision_pose/pose',
+            'z_position': 0.0,
+        }],
     )
 
     # 2D SLAM: scan-to-map ICP registration -> map->odom and /map.
@@ -114,5 +131,6 @@ def generate_launch_description():
         icp_direct,
         icp_for_ekf,
         ekf,
+        vision_bridge,
         rtabmap,
     ])

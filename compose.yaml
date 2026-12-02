@@ -1,4 +1,4 @@
-name: navbot
+name: drone
 
 # ROS 2 / DDS environment shared by every service (including the HTTP agent).
 x-ros-env: &ros-env
@@ -7,12 +7,13 @@ x-ros-env: &ros-env
   RMW_IMPLEMENTATION: rmw_fastrtps_cpp
   RCUTILS_COLORIZED_OUTPUT: "1"
   ROS_LOG_DIR: /tmp/roslog
+  PYTHONDONTWRITEBYTECODE: "1"
 
 # Shared settings for every ROS 2 service.
 # - Host networking so DDS discovery works between containers and the laptop.
 # - ipc: host + large shared memory for Fast DDS.
 x-ros: &ros
-  image: navbot:jazzy
+  image: drone:jazzy
   network_mode: host
   ipc: host
   # Bring the stack back up automatically on boot / daemon restart. The
@@ -38,9 +39,10 @@ services:
     privileged: true
     volumes:
       - /dev:/dev
+      - ./src/drone_bridge/drone_bridge:/ws/install/drone_bridge/lib/python3.12/site-packages/drone_bridge:ro
       - ./src/navbot_docker_bringup/config:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/config:ro
       - ./src/navbot_docker_bringup/launch:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/launch:ro
-    command: ros2 launch navbot_docker_bringup bringup.launch.py
+    command: ros2 launch navbot_docker_bringup bringup.launch.py fcu_url:=/dev/ttyS5:115200
 
   # Lidar ICP odometry + EKF (odom->base_link). `slam:=false` keeps RTAB-Map
   # off so the navigation service can use the saved static map + AMCL; set
@@ -51,9 +53,10 @@ services:
     container_name: navbot-localization
     volumes:
       - ./data/localization:/root/.ros
+      - ./src/drone_bridge/drone_bridge:/ws/install/drone_bridge/lib/python3.12/site-packages/drone_bridge:ro
       - ./src/navbot_docker_bringup/config:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/config:ro
       - ./src/navbot_docker_bringup/launch:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/launch:ro
-    command: ros2 launch navbot_docker_bringup localization.launch.py slam:=false use_ekf:=false
+    command: ros2 launch navbot_docker_bringup localization.launch.py slam:=false use_ekf:=true
 
   # Manual mapping session (RTAB-Map SLAM + ICP, no AMCL/map_server):
   #   docker compose stop localization navigation
@@ -69,10 +72,11 @@ services:
     profiles: ["mapping"]
     volumes:
       - ./data/localization:/root/.ros
+      - ./src/drone_bridge/drone_bridge:/ws/install/drone_bridge/lib/python3.12/site-packages/drone_bridge:ro
       - ./src/navbot_docker_bringup/config:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/config:ro
       - ./src/navbot_docker_bringup/launch:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/launch:ro
     # NAVBOT_MAP_DB is set by the host navbot-moded helper (per-map DB).
-    command: ros2 launch navbot_docker_bringup localization.launch.py slam:=true use_ekf:=false database_path:=${NAVBOT_MAP_DB:-/root/.ros/navbot_rtabmap.db}
+    command: ros2 launch navbot_docker_bringup localization.launch.py slam:=true use_ekf:=true database_path:=${NAVBOT_MAP_DB:-/root/.ros/navbot_rtabmap.db}
 
   # nav2 planner/controller/BT. Static-map mode by default (map_server loads
   # data/localization/navbot_map.yaml + AMCL). Started at boot by navbot.service
@@ -97,7 +101,7 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile.agent
-    image: navbot-agent:jazzy
+    image: drone-agent:jazzy
     container_name: navbot-agent
     profiles: ["nav"]
     volumes:

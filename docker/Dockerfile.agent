@@ -1,6 +1,6 @@
 # Read-only navbot HTTP agent. Kept separate from navbot:jazzy so adding the
 # API does not require rebuilding the ROS workspace (colcon) image.
-FROM navbot:jazzy
+FROM drone:jazzy
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \

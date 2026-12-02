@@ -1,16 +1,16 @@
 [Unit]
-Description=navbot map mode helper (localhost allowlisted compose transitions)
+Description=drone map mode helper (localhost allowlisted compose transitions)
 Requires=docker.service
 After=docker.service
 
 [Service]
 Type=simple
-User=vrtb
-Group=vrtb
+User=orangepi
+Group=orangepi
 SupplementaryGroups=docker
-WorkingDirectory=/home/vrtb/navbot_docker
-Environment=NAVBOT_PROJECT_DIR=/home/vrtb/navbot_docker
-ExecStart=/usr/bin/python3 /home/vrtb/navbot_docker/scripts/navbot-moded.py
+WorkingDirectory=/home/orangepi/drone_docker
+Environment=NAVBOT_PROJECT_DIR=/home/orangepi/drone_docker
+ExecStart=/usr/bin/python3 /home/orangepi/drone_docker/scripts/navbot-moded.py
 Restart=on-failure
 RestartSec=2
 
