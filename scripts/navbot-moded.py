@@ -15,6 +15,7 @@ import logging
 import math
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -90,6 +91,27 @@ def paths_for(name: str) -> tuple[Path, Path, str, str, str]:
     save = DATA / "maps" / base
     return (db, save, f"/root/.ros/maps/{base}.db",
             f"/root/.ros/maps/{base}", f"maps/{base}")
+
+
+def promote_default_map(save: Path) -> None:
+    """Make the just-saved map the default for static navigation.
+
+    navigation.launch.py defaults to /root/.ros/navbot_map.yaml. If that file
+    is missing, map_server fails to configure and the whole nav2 lifecycle
+    stays inactive, which also blocks live map loading. So on every save we
+    copy the map to the default name (image rewritten accordingly). The named
+    map under maps/ is left intact.
+    """
+    yaml_src = save.with_suffix(".yaml")
+    pgm_src = save.with_suffix(".pgm")
+    if not yaml_src.is_file() or not pgm_src.is_file():
+        LOG.warning("saved map incomplete for %s; default not updated", save)
+        return
+    text = yaml_src.read_text(encoding="utf-8")
+    text = re.sub(r"(?m)^image:.*$", "image: navbot_map.pgm", text)
+    (DATA / "navbot_map.yaml").write_text(text, encoding="utf-8")
+    shutil.copyfile(pgm_src, DATA / "navbot_map.pgm")
+    LOG.info("default navigation map updated from %s", save)
 
 
 def read_session() -> dict | None:
@@ -210,6 +232,7 @@ def stop_mapping(name: str | None) -> dict:
     if last_error is not None:
         raise last_error
 
+    promote_default_map(save)
     run(COMPOSE + ["stop", "mapping"], timeout=120)
     run(COMPOSE + ["--profile", "nav", "up", "-d",
                    "bringup", "localization", "navigation"], timeout=150)
