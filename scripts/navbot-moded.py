@@ -244,7 +244,7 @@ def delete_map(name: str) -> dict:
     run([
         "docker", "run", "--rm", "--user", "root",
         "-v", f"{DATA}:/data",
-        "navbot:jazzy", "rm", "-f",
+        "drone:jazzy", "rm", "-f",
         *[f"/data/maps/{path.name}" for path in existing],
     ], timeout=30)
     remaining = [path for path in files if path.is_file()]
