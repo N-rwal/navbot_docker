@@ -1,1 +1,10 @@
+# LD06/LD19 lidar. The drone stack uses a single symlink: /dev/mylidar.
+# Current wiring: USB CP210x adapter (also sets 0666 so the containerised
+# driver can open it without extra groups).
 KERNEL=="ttyUSB*", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", MODE:="0666", SYMLINK+="mylidar"
+
+# Alternative wiring: the lidar's 3.3 V TTL UART wired straight to the OPI,
+# UART2 on PH5/PH6 (enable with `overlays=ph-uart5 ph-uart2` in
+# /boot/orangepiEnv.txt). Uncomment this *and* remove/disable the CP210x rule
+# above so both cannot race for the same symlink.
+#KERNEL=="ttyS2", MODE:="0666", SYMLINK+="mylidar"

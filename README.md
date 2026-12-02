@@ -1,73 +1,84 @@
-# navbot_docker
+# drone_docker
 
-Containerized ROS 2 Jazzy stack for the navbot (Raspberry Pi 5): LD06 lidar +
-Yahboom 9-DOF IMU + STM32 omni base, with **lidar-only ICP odometry**, an
-**EKF fusing ICP odom + IMU**, and **nav2** planner/controller. Split into
-`bringup`, `localization`, and `navigation` services.
+Containerized ROS 2 Jazzy stack for a small LiDAR/MAVROS drone. Fork of
+`navbot_docker`: the wheeled base (STM32 omni drive + Yahboom IMU) is replaced
+by a **SpeedyBee F405 Mini (ArduPilot Copter)** over MAVROS, and the companion
+is an **Orange Pi Zero 2W**.
 
-The lidar ICP odometry uses the real scan geometry (no wheel encoders). The
-optional `robot_localization` EKF fuses it with the IMU yaw/yaw-rate into
-`odom→base_link` (`use_ekf:=true`); with `use_ekf:=false` ICP owns
-`odom→base_link` directly. The current `compose.yaml` runs **lidar-only**
-(`use_ekf:=false`) while the IMU fusion behaviour is being validated.
-
-Navigation currently runs in **static-map mode**: `map_server` loads the saved
-`navbot_map.pgm` and **AMCL** provides `map→odom`. The `localization` service
-runs ICP only (`slam:=false`). Set `slam:=true` there to run RTAB-Map instead
-(it then owns `map→odom`/`/map`; disable `static_map` in the nav launch).
-
-A `goal_pose_bridge` node in the navigation container maps the standard
-`/goal_pose` (`geometry_msgs/PoseStamped`) to nav2's `NavigateToPose` action, so
-a newer-distro PC can send goals despite the `nav2_msgs` action layout change.
-
-A small `agent` service exposes the same stack over HTTP/JSON
-(`navbot-agent`, port 8080): live pose, status, maps, PNG previews, and
-goal/cancel actions. It uses one small `rclpy` node (no rosbridge) and has no
-access to `docker.sock`.
+The stack runs **LiDAR ICP odometry**, an **EKF fusing ICP + FC IMU**, feeds the
+resulting pose to ArduPilot as **external navigation (VisOdom)**, and runs
+**Nav2** for planar navigation. Velocity commands go to the FC in `GUIDED`; the
+FC holds altitude and does the attitude/rate stabilisation.
 
 ## Architecture
 
-### Services (`compose.yaml`)
+### Services (`compose.yaml`, `name: drone`)
 
-| Service | Runs | Publishes |
+| Service | Runs | Publishes / does |
 |---|---|---|
-| `bringup` | LD06 driver, Yahboom IMU driver + Madgwick, STM32 motor driver, static `base_link→laser` and `base_link→imu_link` | `/scan`, `/imu/data_raw`, `/imu/data`, `/imu/mag`, `/tf_static`; subscribes `/cmd_vel` |
-| `localization` | `rtabmap_odom/icp_odometry`, optional `robot_localization/ekf_node` (+ `rtabmap_slam/rtabmap` when `slam:=true`) | `/odom` + `odom→base_link` (ICP, or EKF when `use_ekf:=true`); with `slam:=true`: `map→odom` + `/map` |
-| `navigation` | `map_server`, `amcl`, nav2 `controller_server`, `planner_server`, `behavior_server`, `bt_navigator`, `velocity_smoother`, `goal_pose_bridge` | `/map` (static), `map→odom` (AMCL), costmaps, nav2 actions; `/cmd_vel` (smoothed); subscribes `/goal_pose` |
-| `agent` | `navbot_agent` (FastAPI + one rclpy node; `docker/Dockerfile.agent`) | HTTP on `:8080`: status, live pose, maps/previews, goal/cancel; no Docker access |
+| `bringup` | `ldlidar` (`/scan`), MAVROS `apm.launch` (`fcu_url=/dev/ttyS5:115200`), static `base_link→laser`, `mavros_bridge`, `stream_rates` | `/scan`, `/mavros/*`; `/cmd_vel` → body-velocity setpoint |
+| `localization` | `rtabmap_odom/icp_odometry` → `robot_localization/ekf_node`; `vision_bridge`; optional `rtabmap_slam` (`slam:=true`) | `/odom_icp`, `/odom`, `odom→base_link`; `/mavros/vision_pose/pose` (FC external nav); `map→odom` + `/map` in SLAM mode |
+| `navigation` (profile `nav`) | `map_server` + `amcl`, nav2 controller/planner/behaviors/BT, `velocity_smoother`, `goal_pose_bridge` | `/map` (static), `map→odom` (AMCL), nav2 actions, smoothed `/cmd_vel` |
+| `agent` (profile `nav`) | FastAPI + one rclpy node (`navbot_agent`) | HTTP/JSON on `:8080` (status, pose, maps, goals) |
+| `mapping` (profile `mapping`) | RTAB-Map SLAM + ICP (`slam:=true`) | `map→odom` + `/map` for mapping sessions |
 
-### TF tree (static mode)
+Container names still use the `navbot-` prefix (`navbot-bringup`, etc.).
 
-```
-map ──(amcl)──► odom ──(icp or ekf)──► base_link ──(static)──► laser
-                                                 └───(static)──► imu_link
-```
-
-In SLAM mode, `rtabmap` owns `map→odom` instead of AMCL.
-
-### Data flow
+### TF and data flow
 
 ```
-/scan ──► icp_odometry ─┬─ use_ekf:=false ─► /odom + odom→base_link
-                        └─ use_ekf:=true  ─► /odom_icp ─► ekf_node ─► /odom + TF
-/imu/data_raw ─► imu_filter_madgwick ─► /imu/data (EKF input when enabled)
-
-data/localization/navbot_map.yaml ─► map_server ─► /map ─► nav2 global costmap
-/scan + /odom ─► amcl ─► map→odom
-
-PC /goal_pose (PoseStamped) ─► goal_pose_bridge ─► nav2 NavigateToPose
-nav2 controller/behaviors ─► cmd_vel_nav ─► velocity_smoother ─► /cmd_vel
-   ─► stm32_omni_driver ─► serial ─► motors
+map --(AMCL | RTAB-Map)--> odom --(EKF)--> base_link --> laser
 ```
 
-All services use `network_mode: host` + `ipc: host` so ROS 2 DDS works between
-containers and a laptop. `bringup` is `privileged` and bind-mounts `/dev` so the
-host udev symlinks are visible.
+- `icp_odometry` publishes `/odom_icp`; the EKF fuses it with
+  `/mavros/imu/data` and owns `/odom` + `odom→base_link` (`use_ekf:=true`).
+- `vision_bridge` republishes the **local** `/odom` (not the AMCL/RTAB-Map map
+  pose) as `/mavros/vision_pose/pose`, frame `map`, `z=0`, with a one-time yaw
+  offset from the FC IMU. MAVROS sends it as `VISION_POSITION_ESTIMATE`;
+  ArduPilot's `AP_VisualOdom`/EKF3 use it as external nav.
+- Nav2 plans on `map`; `map→odom` comes from AMCL (static map) or RTAB-Map.
+
+### `/cmd_vel` semantics (drone, not wheeled base)
+
+`mavros_bridge` turns the planar `geometry_msgs/Twist` into a MAVROS
+`PositionTarget` on `/mavros/setpoint_raw/local` with
+`coordinate_frame=FRAME_BODY_OFFSET_NED` and a mask that ignores position,
+acceleration and absolute yaw:
+
+| Twist | Sent |
+|---|---|
+| `linear.x` | body forward velocity (m/s) |
+| `linear.y` | body left velocity (m/s, sent as `-y`) |
+| `linear.z` | ignored (`velocity.z = 0`) — FC holds altitude |
+| `angular.z` | yaw rate (rad/s, sent as `-`) |
+
+Runs at 20 Hz with a 0.5 s watchdog; only active when **armed** and in
+**GUIDED**. `GUIDED` requires a position estimate (`ModeGuided::requires_position`),
+which is exactly what VisOdom provides indoors (no GPS).
+
+## Hardware
+
+- Companion: **Orange Pi Zero 2W**, Ubuntu 24.04 aarch64, user `orangepi`
+  (password `orangepi`), `10.8.0.66`.
+- FC: **SpeedyBee F405 Mini**, ArduPilot Copter 4.7.3. USB to the dev PC is
+  `/dev/ardupilot`; the drone link is **FC UART3 ↔ OPI UART5 `/dev/ttyS5`**
+  (115200, `SERIAL3_PROTOCOL=2`).
+- LiDAR: **LD06/LD19** at **230400** (hardcoded in the driver). Currently a
+  CP210x USB adapter → `/dev/mylidar`. A direct OPI UART is possible: UART2 on
+  **PH5/PH6** (free), enabled with `overlays=ph-uart5 ph-uart2` in
+  `/boot/orangepiEnv.txt` → `/dev/ttyS2`.
+- Battery: 4S.
+
+## Requirements
+
+- Docker Engine + Compose v2.
+- FC serial access: user in `dialout` (the containers are privileged).
+- udev symlink (once): `./scripts/install_udev.sh` → `/dev/mylidar`.
+- Props off for every bench/arming/motor test.
 
 ## Getting the code
 
-The LD06 driver lives in a submodule (`src/ld06` → `N-rwal/ld06`), so clone and
-update it explicitly:
+The LD06 driver is a submodule (`src/ld06` → `N-rwal/ld06`, public HTTPS):
 
 ```bash
 git clone --recurse-submodules git@github.com:N-rwal/navbot_docker.git
@@ -75,289 +86,98 @@ git clone --recurse-submodules git@github.com:N-rwal/navbot_docker.git
 git submodule update --init --recursive
 ```
 
-The driver is compiled into the image (`COPY src ./src` + `colcon build`), so
-after bumping the submodule pointer rebuild with `docker compose build`.
-
-## Requirements
-
-- Docker Engine + Compose v2 (tested on Ubuntu 24.04, aarch64).
-- Host udev symlinks (once):
-  ```bash
-  ./scripts/install_udev.sh
-  ```
-  Expect `/dev/mylidar` (CP210x `10c4:ea60`), `/dev/myimu` (CH340 `1a86:7523`).
-  The STM32 uses `/dev/ttyACM0`.
-- Enough free space for the image (~1.4 GB) and a reasonably fast disk
-  (see *Troubleshooting* about SD cards).
+`src/ld06` is **compiled into the image**; bumping the pointer needs
+`docker compose build`.
 
 ## Quick start
 
 ```bash
-docker compose build                  # builds navbot:jazzy once (bringup service)
-docker compose --profile nav up -d    # bringup + localization + navigation
+docker compose build                  # drone:jazzy (bringup is the build service)
+docker compose up -d bringup localization
 docker compose ps
-docker compose logs -f localization   # icp_odometry + ekf
-docker compose logs -f navigation     # map_server + amcl + nav2
-docker compose logs -f bringup        # lidar / imu / motor
+docker compose logs -f bringup        # ldlidar + mavros + bridges
+docker compose logs -f localization   # icp_odometry + ekf + vision_bridge
 ```
 
-At boot the stack is started by `navbot.service` (see
-[`docs/OPERATIONS.md`](docs/OPERATIONS.md)), so the commands above are mostly
-for rebuilding/debugging.
+`bringup`/`localization` config and launch files are bind-mounted over the
+installed copies, so edits apply with `docker compose restart <service>`; only
+node source / the `ld06` submodule need a rebuild.
 
-Teleop (Pi or laptop on the same network):
-```bash
-ros2 run teleop_twist_keyboard teleop_twist_keyboard
-```
+## Mapping and navigation
 
-**New map, then navigate:** stop the normal localization/navigation, back up
-the DB/map, start the `mapping` profile, drive with teleop, save the map, then
-restart static navigation:
+Static-map mode (default) needs a saved map in `data/localization/`
+(container `/root/.ros`). To build one:
 
 ```bash
 docker compose stop localization navigation
-cp data/localization/navbot_rtabmap.db data/localization/navbot_rtabmap.db.bak
-sudo rm -f data/localization/navbot_rtabmap.db          # fresh map
 docker compose --profile mapping up -d mapping
-# ... drive, then:
+# move the drone (props off / hand-carry) to cover the room, then:
 docker exec navbot-mapping bash -lc \
   'source /opt/ros/jazzy/setup.bash && \
    ros2 run nav2_map_server map_saver_cli -f /root/.ros/navbot_map'
 docker compose stop mapping
 docker compose --profile nav up -d localization navigation
 ```
-Details in [`docs/OPERATIONS.md`](docs/OPERATIONS.md).
 
-**Tuning nav2/config:** `config/` and `launch/` are bind-mounted over the
-image, so after editing `nav2_params.yaml` just
-`docker compose restart navigation` (no rebuild). Same for `ekf.yaml`
-(`restart localization`) and motor/Madgwick (`restart bringup`).
+Then nav2 runs `map_server` (`/root/.ros/navbot_map.yaml`) + AMCL
+(`map→odom`). Verify `/map`, `map→odom`, lifecycle ACTIVE, and costmaps on
+`/scan`. Use `static_map:=false` with localization `slam:=true` to run Nav2
+directly on RTAB-Map (`map→odom`, `/map`) instead.
 
-Stop:
-```bash
-docker compose --profile nav down
-```
+Goal: publish `/goal_pose` (RViz **2D Goal Pose**) — `goal_pose_bridge` calls
+the local `navigate_to_pose` action. Laptop RViz: `ROS_DOMAIN_ID=0`,
+`ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`, fixed frame `map`.
 
-Navigation without boot (nav-only restart):
-```bash
-docker compose --profile nav up -d navigation
-```
+## FC external nav and safety
 
-Save the current map as a standard pgm/yaml pair (written into
-`data/localization/`, i.e. container `/root/.ros`). In SLAM mode use the
-localization container; with nav2 running in static mode you can save its
-`/map` from the navigation container instead:
-```bash
-docker exec navbot-localization bash -lc \
-  'source /opt/ros/jazzy/setup.bash && \
-   ros2 run nav2_map_server map_saver_cli -f /root/.ros/navbot_map'
-```
-
-Switch modes (via the launch args, then restart the affected services):
-```
-static (current): localization slam:=false  + navigation static_map:=true
-SLAM:             localization slam:=true   + navigation static_map:=false
-```
-`compose.yaml` currently pins `slam:=false` and the nav launch defaults to
-`static_map:=true`.
-
-## RViz (laptop)
-
-```bash
-export ROS_DOMAIN_ID=0
-export ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET   # required over Wi-Fi
-rviz2
-```
-Fixed frame `map`; add Map (`/map`), LaserScan (`/scan`), TF.
-
-TF ownership: `odom→base_link` comes from ICP (or the EKF with
-`use_ekf:=true`); `map→odom` comes from AMCL in static mode (or RTAB-Map with
-`slam:=true`).
-
-If the laptop uses a Fast DDS initial-peer profile, its `initialPeersList` must
-hold the robot's current DHCP address (it can change on power cycle). Reserve
-the address or update the XML and restart the `ros2` daemon.
-
-To send a goal from a laptop on a **different ROS distro**, use RViz's
-**2D Goal Pose** tool (publishes standard `/goal_pose`, handled by
-`goal_pose_bridge`) or `ros2 topic pub /goal_pose ...`. The nav2 RViz panel's
-"Nav2 Goal" sends the `nav2_msgs` action directly, which is not wire-compatible
-across distro versions.
-
-## HTTP API
-
-The `agent` service is an HTTP/JSON facade (FastAPI + one `rclpy` node). It
-publishes a live map pose (composed from `map→odom` and `odom→base_link`), so a
-UI can poll `/status` at 2 Hz and draw the robot on a map preview. No
-rosbridge, no `docker.sock`, no per-request `ros2` CLI calls.
-
-```bash
-docker compose build agent             # after navbot:jazzy exists
-docker compose --profile nav up -d agent
-docker compose logs -f agent
-curl -s http://10.8.0.65:8080/api/v1/status | python3 -m json.tool
-```
-
-| Endpoint | Description |
-|---|---|
-| `GET /api/v1/healthz` | liveness (no auth) |
-| `GET /api/v1/status` | mode, nav2 active, localized, live pose, map, topic/TF ages, goal state |
-| `GET /api/v1/pose` | map pose (TF-composed, falls back to AMCL), yaw, age |
-| `GET /api/v1/maps` | map YAML metadata + `preview_url` |
-| `GET /api/v1/maps/{name}/preview.png` | cached PGM→PNG preview |
-| `POST /api/v1/goal` | `202` + `{x,y,yaw,frame}`; rejects unless navigation is active, localized, idle and inside the map |
-| `POST /api/v1/cancel` (alias `/stop`) | cancel the active goal + brief zero-`cmd_vel` burst |
-| `POST /api/v1/initialpose` | `{x,y,yaw}` -> AMCL `/initialpose` (normalized quaternion) |
-| `GET /api/v1/map/live.png` | current `/map` as PNG, for live mapping in the UI |
-| `POST /api/v1/maps/{name}/load` | live `map_server/load_map`; re-seed AMCL afterwards |
-| `DELETE /api/v1/maps/{name}` | delete a non-active map's YAML/PGM/DB; `navbot_map` is reserved |
-| `GET /api/v1/mapping` | host helper session/container status |
-| `POST /api/v1/mapping/start` | `{name, expand}`: new RTAB-Map map or extend an existing DB |
-| `POST /api/v1/mapping/stop` | save the map, stop mapping, restart navigation |
-| `GET /openapi.json`, `/docs` | OpenAPI schema and docs |
-
-- `mode` is inferred from `/map` publishers + the nav2 lifecycle service
-  (`navigation`, `mapping`, `idle`); Docker itself is not queried.
-- Pose is composed from `/tf` (`map→odom` + `odom→base_link`) at the TF rate;
-  `/amcl_pose` is only a fallback because AMCL republishes it after
-  `update_min_d`/`update_min_a`. AMCL resets to `(0,0)` on a navigation restart,
-  so re-seed `/initialpose`.
-- `localized` means a fresh `map→odom` TF (AMCL in static mode, RTAB-Map in
-  SLAM mode). `topics.amcl_age_s` can grow while a stationary robot is still
-  localized.
-- Goals are rejected while another goal is active; use `/cancel` first. Cancel
-  also publishes zero velocity for ~1 s (no `twist_mux` yet). The agent never
-  publishes non-zero motion itself.
-- `topics.*_age_s` and `tf.*_age_s` surface stale data (the latched pose uses
-  its header stamp, not the time the agent received it; `map_age_s` is only set
-  for live SLAM/mapping maps).
-- Saved-map previews are rendered from PGM with the Python stdlib and cached in
-  `/tmp`. During mapping/navigation, `/map/live.png` renders the current
-  OccupancyGrid, so the UI can show live mapping without RViz (the UI refreshes
-  it about once per second).
-- `POST /initialpose` normalizes the yaw quaternion. The UI **Set pose** button
-  click-drags a position+heading on the map and publishes it; use it after map
-  load or a mapping stop.
-- Maps are exported as YAML/PGM under `data/localization` (new maps under
-  `data/localization/maps/`). New maps stay in their SLAM frame; they are not
-  rotated or translated into the previous map's frame. Nav2 requires a zero map
-  origin yaw, so use **Set pose** after loading a new map. The UI draws maps
-  exactly as stored and transforms markers/clicks through the origin. Each
-  new/expanded map also has an RTAB-Map DB;
-  `GET /maps` reports `db` and `expandable` so the UI only offers **Expand**
-  where a DB exists.
-- Mapping needs the host helper `navbot-moded` (systemd, bound to
-  `127.0.0.1:8091`). It allowlists `docker compose` transitions; the agent never
-  gets `docker.sock`. Start saves nothing; **Stop & save** runs
-  `map_saver_cli`, stops the `mapping` profile, and restarts
-  localization/navigation. Re-seed AMCL after the navigation restart.
-- The UI side **Maps** drawer lists maps, loads a selected map, creates a new
-  map, expands an expandable map, and shows Stop while mapping.
-
-Auth is **off** by default (LAN/WireGuard only). Because `/goal` moves the robot,
-set `NAVBOT_API_TOKEN` in `.env` before exposing the API beyond a trusted LAN;
-a reverse proxy/UI can add the bearer header server-side. `NAVBOT_API_CORS_ORIGINS`
-is only needed for a browser UI that calls the agent directly. `.env` is
-gitignored.
+- `VISO_TYPE=1`, `EK3_SRC1_POSXY=6` (ExternalNav), `EK3_SRC1_YAW=6`,
+  `EK3_SRC1_POSZ=1` (baro). FC EKF3 consumes `VISION_POSITION_ESTIMATE`; check
+  with `/mavros/local_position/pose` tracking `/odom`.
+- Pre-arm `VisOdom: not healthy` means no fresh vision estimate (<300 ms) —
+  inspect `vision_bridge`, MAVROS `vision_pose` plugin, and QoS/frame_id.
+- Bench-only: `ARMING_SKIPCHK=-1` (VISION arm-check is bit 18; `65535` does not
+  cover it). Reset before flight.
+- Before flight: reset `ARMING_SKIPCHK`, `FS_THR_ENABLE=2` (Land), restore all
+  failsafes. **Props off** for arming/motor tests; a FC reboot can twitch motors.
+- RC (currently unused): S.BUS on the `R2/SBUS` pad; PPM is not supported by
+  this FC; `chancount=0` until the receiver/TX path is sorted.
+- Altitude: baro for now; the DTS6012M (SERIAL6) / VL53L1X (I2C) rangefinders
+  are not yet publishing. Set `EK3_SRC1_POSZ=2` once one is healthy.
 
 ## Configuration
 
 | File | Purpose |
 |---|---|
-| `src/navbot_docker_bringup/launch/bringup.launch.py` | lidar/imu/motor/TF bringup; `lidar_port` arg |
-| `src/navbot_docker_bringup/launch/localization.launch.py` | ICP (+ EKF with `use_ekf:=true`, + RTAB-Map with `slam:=true`); `database_path` arg |
-| `src/navbot_docker_bringup/launch/navigation.launch.py` | map_server + AMCL + nav2 nodes + goal bridge + lifecycle manager; `static_map`, `map_yaml` args |
-| `src/navbot_goal_bridge/` | `/goal_pose` (PoseStamped) -> nav2 `NavigateToPose` (Jazzy side) |
-| `src/navbot_docker_bringup/config/motor_params.yaml` | STM32 port/baud, PWM, gains, timeout |
-| `src/navbot_docker_bringup/config/imu_filter_param.yaml` | Madgwick (ENU, mag on) |
-| `src/navbot_docker_bringup/config/ekf.yaml` | EKF sources/frames (ICP + IMU) |
-| `src/navbot_docker_bringup/config/nav2_params.yaml` | AMCL, map_server, costmaps/planner/controller/limits |
-| `agent/navbot_agent/` | HTTP API (FastAPI app, rclpy state cache, TF pose, goal/cancel, map previews) |
-| `docker/Dockerfile.agent` | agent image (`FROM navbot:jazzy` + FastAPI/uvicorn) |
-| `.env.example` | agent token/CORS/port knobs (copy to `.env`, gitignored) |
-| `scripts/navbot-moded.py` | localhost allowlisted mapping mode/save helper |
-| `scripts/navbot-moded.service` | systemd unit for `navbot-moded` (as `vrtb`) |
-| `compose.yaml` | services, launch args, DDS env, device/data mounts |
-
-`config/` and `launch/` are bind-mounted read-only over the installed image
-copies, so edits apply with `docker compose restart <service>`; only node
-source changes need a rebuild.
-
-Common knobs:
-- ICP: `scan_range_min/max`, `Reg/Force3DoF`.
-- Odometry source: `use_ekf:=false` (current) = lidar ICP only;
-  `use_ekf:=true` = ICP + IMU EKF.
-- EKF: `odom0_config` (ICP) / `imu0_config` (IMU), `imu0_relative`,
-  `frequency`; the EKF publishes `/odom` and `odom→base_link`.
-- Goal bridge: `goal_topic` (default `/goal_pose`), `action_name`
-  (`/navigate_to_pose`), `default_frame` (`map`).
-- AMCL: `max/min_particles`, `update_min_d/a`, `initial_pose.*` (starts at
-  map origin), `laser_max_range`.
-- nav2: `controller_server.FollowPath` (MPPI, holonomic/omni at 5 Hz,
-  `model_dt 0.2`, `time_steps 15`, `batch_size 4000`, `vx_min 0.0`,
-  `vx_max/vy_max/wz_max = 0.5/0.15/1.2`, TwirlingCritic,
-  `PathAngleCritic` weight 5 (forward preference, 0.5 rad threshold),
-  `PreferForwardCritic` weight 6), `robot_radius: 0.15` (30 cm diameter),
-  `inflation_radius: 0.30`, goal `0.10/0.20`, `velocity_smoother`
-  `[0.5, 0.15, 1.2]`. Lateral speed is deliberately limited so longer paths
-  rotate to face the path instead of strafing sideways. The center can approach
-  ~0.30 m from
-  walls (body edge ~0.15 m); 0.8 m gaps are comfortable.
-- Motor floor: the body-velocity floor is **off** (`min_linear/min_angular 0`);
-  it caused nav2 to lurch/strafe. If the base stalls at low commands, set a
-  per-wheel `min_pwm` (e.g. 50-60) in `motor_params.yaml`.
-- Practical waypoint accuracy is ~0.10 m: goal tolerance is `0.10/0.20`; the
-  open-loop base stops creeping below ~0.1 m/s. Tighter needs motor/driver work.
-- Restarting `navigation` resets AMCL to the configured `initial_pose` (0,0).
-  Re-seed with RViz **2D Pose Estimate** (`/initialpose`) after a restart.
-- RTAB-Map (SLAM mode): `Reg/Strategy=1` (ICP), `RGBD/LinearUpdate`/
-  `AngularUpdate`, `Grid/RangeMin`; the launch no longer passes `-d`, so the
-  database is reloaded and extended (delete it for a fresh map).
-
-## Operations
-
-See [`docs/OPERATIONS.md`](docs/OPERATIONS.md) for build/update, logs, data
-persistence and day-to-day commands.
-
-## Troubleshooting
-
-See [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md). The non-obvious ones:
-image build must be single-service; `colcon` must not scan `third_party`; use a
-plain install (not `--symlink-install` + `rm build`); DDS over Wi-Fi needs
-`ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`.
+| `src/navbot_docker_bringup/launch/bringup.launch.py` | lidar + MAVROS + `mavros_bridge` + `stream_rates` |
+| `src/navbot_docker_bringup/launch/localization.launch.py` | ICP, EKF (`use_ekf`), `vision_bridge`, RTAB-Map (`slam`) |
+| `src/navbot_docker_bringup/launch/navigation.launch.py` | map_server/AMCL/nav2/`goal_pose_bridge`; `static_map`, `map_yaml` |
+| `src/navbot_docker_bringup/config/ekf.yaml` | EKF sources (`/odom_icp` + `/mavros/imu/data`) |
+| `src/navbot_docker_bringup/config/nav2_params.yaml` | AMCL, map_server, costmaps/planner/controller |
+| `src/drone_bridge/drone_bridge/` | `mavros_bridge`, `vision_bridge`, `stream_rates` |
+| `src/ld06/` | LD06 driver submodule (`ldlidar`, build-time) |
+| `src/navbot_goal_bridge/` | `/goal_pose` → `navigate_to_pose` |
+| `scripts/udev/lidar.rules` | `/dev/mylidar` (authoritative) |
+| `compose.yaml` | services, launch args, DDS env, mounts |
 
 ## Layout
 
 ```
 compose.yaml
-docker/Dockerfile, entrypoint.sh
-docker/Dockerfile.agent       # HTTP agent image
-agent/navbot_agent/           # FastAPI app + one rclpy node + PGM previews
-src/
-  ld06/                      # LD06 driver (ROS package name: ldlidar)
-  imu_ros2_device/           # Yahboom serial IMU driver (accel in m/s^2)
-  stm32_omni_driver/         # /cmd_vel -> STM32 PWM
-  navbot_docker_bringup/     # launches + configs per service
-third_party/YbImuLib/        # Yahboom vendor python lib (pip-installed in image)
-scripts/udev/                # device symlink rules
-scripts/install_udev.sh
-scripts/navbot-moded.py      # mapping start/stop/save host helper
-scripts/navbot-moded.service
-docs/                        # operations + troubleshooting
+docker/Dockerfile, Dockerfile.agent, entrypoint.sh
+agent/navbot_agent/            # HTTP agent (inherited, FastAPI + rclpy)
+src/drone_bridge/              # MAVROS bridge, vision bridge, stream rates
+src/ld06/                      # LD06 driver submodule (N-rwal/ld06)
+src/navbot_docker_bringup/     # launches + configs
+src/navbot_goal_bridge/
+scripts/                       # udev, navbot-moded helper, systemd units
+docs/
 ```
 
-## Roadmap
+## Open items
 
-- **HTTP API Phase 5**: job IDs/SSE, auth/rate-limit hardening, and optional
-  live map push (WebSocket/SSE) instead of the 1 Hz PNG refresh.
-- **nav2 tuning**: validate MPPI speeds/accels and costmap inflation against
-  the real base; tune `velocity_smoother` limits to the STM32 gains.
-- **Omni tuning**: lateral speed is limited (`vy_max: 0.15`) with path-facing
-  critics enabled; verify on longer real paths and tune the lateral limit if
-  tight spaces need more strafing.
-- **teleop vs nav2**: both publish `/cmd_vel`; add `twist_mux` to arbitrate.
-- **IMU caveat**: the Yahboom gyro dead-bands at rest (reports 0 below a small
-  rate) and reports real rates while moving; rely on ICP for slow motion.
-- **3D later**: RTAB-Map naturally extends to depth/3D lidar.
-- **Storage**: prefer a USB SSD for Docker's data-root; the SD card makes image
-  unpack/build slow.
+- Verify VisOdom prearm without `ARMING_SKIPCHK` (props off).
+- Save a first map, then bring up Nav2.
+- Build/start the agent (`docker compose build agent`) when the API is needed.
+- Altitude: bring up a rangefinder and switch `EK3_SRC1_POSZ=2`.
+- Timesync/baud tuning (921600 was unreliable; 115200/230400 preferred).
+- Optional: LiDAR on OPI UART2 to drop the CP210x adapter and cable.
