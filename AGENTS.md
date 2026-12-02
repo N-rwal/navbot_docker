@@ -8,6 +8,10 @@ stack on the Raspberry Pi 5). Keep secrets out (repo is public).
 - Robot host: Raspberry Pi 5, Ubuntu 24.04 aarch64; user `vrtb` (sudo).
 - Repo on the robot: `~/navbot_docker` (git, upstream
   `git@github.com:N-rwal/navbot_docker.git`, branch `main`).
+- The LD06 driver is a submodule (`src/ld06` → `N-rwal/ld06`, public HTTPS).
+  Clone with `--recurse-submodules`; on an existing checkout
+  `git submodule update --init --recursive`. It is compiled into the image, so
+  rebuild after bumping the pointer.
 - Validated native fallback stack lives outside this repo (a separate
   workspace); this repo is the containerized replacement.
 

@@ -64,6 +64,20 @@ All services use `network_mode: host` + `ipc: host` so ROS 2 DDS works between
 containers and a laptop. `bringup` is `privileged` and bind-mounts `/dev` so the
 host udev symlinks are visible.
 
+## Getting the code
+
+The LD06 driver lives in a submodule (`src/ld06` → `N-rwal/ld06`), so clone and
+update it explicitly:
+
+```bash
+git clone --recurse-submodules git@github.com:N-rwal/navbot_docker.git
+# existing checkout:
+git submodule update --init --recursive
+```
+
+The driver is compiled into the image (`COPY src ./src` + `colcon build`), so
+after bumping the submodule pointer rebuild with `docker compose build`.
+
 ## Requirements
 
 - Docker Engine + Compose v2 (tested on Ubuntu 24.04, aarch64).
