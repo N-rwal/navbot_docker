@@ -53,7 +53,7 @@ services:
       - ./data/localization:/root/.ros
       - ./src/navbot_docker_bringup/config:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/config:ro
       - ./src/navbot_docker_bringup/launch:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/launch:ro
-    command: ros2 launch navbot_docker_bringup localization.launch.py slam:=false use_ekf:=false
+    command: ros2 launch navbot_docker_bringup localization.launch.py slam:=${NAVBOT_SLAM:-false} use_ekf:=${NAVBOT_USE_EKF:-false}
 
   # Manual mapping session (RTAB-Map SLAM + ICP, no AMCL/map_server):
   #   docker compose stop localization navigation
@@ -86,7 +86,9 @@ services:
       - ./data/localization:/root/.ros:ro
       - ./src/navbot_docker_bringup/config:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/config:ro
       - ./src/navbot_docker_bringup/launch:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/launch:ro
-    command: ros2 launch navbot_docker_bringup navigation.launch.py
+    # map_yaml/static_map are picked by navbot-moded (active map selection,
+    # or exploration mode with static_map:=false riding on RTAB-Map /map).
+    command: ros2 launch navbot_docker_bringup navigation.launch.py static_map:=${NAVBOT_STATIC_MAP:-true} map_yaml:=${NAVBOT_MAP_YAML:-/root/.ros/active_map.yaml}
 
   # HTTP/JSON agent: pose/status, maps + live map, goals, mapping control.
   # Kept in the `nav` profile so navbot.service starts it at boot. It has no
