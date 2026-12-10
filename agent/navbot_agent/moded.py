@@ -60,6 +60,22 @@ def delete_map(name: str) -> dict:
     return _request("/maps/delete", {"name": name}, timeout=30)
 
 
+def select_map(name: str) -> dict:
+    return _request("/maps/select", {"name": name}, timeout=180)
+
+
+def persist_map(name: str) -> dict:
+    return _request("/maps/persist", {"name": name}, timeout=30)
+
+
+def start_exploration() -> dict:
+    return _request("/exploration/start", {}, timeout=180)
+
+
+def stop_exploration() -> dict:
+    return _request("/exploration/stop", {}, timeout=180)
+
+
 def stop_mapping(name: str | None = None) -> dict:
     payload = {"name": name} if name else {}
     return _request("/mapping/stop", payload, timeout=150)

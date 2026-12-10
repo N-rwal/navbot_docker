@@ -119,6 +119,10 @@ class _AgentNode(Node):
             except Exception:
                 logger.exception("TF subscription unavailable; continuing without it")
 
+    def map_server_ready(self) -> bool:
+        """True when the nav2 map_server load service is available (static)."""
+        return self._load_map_client.service_is_ready()
+
     def _poll_publishers(self) -> None:
         try:
             endpoints = self.get_publishers_info_by_topic("/map")
@@ -584,6 +588,11 @@ class RobotState:
             self._goal.update(changes)
             if "updated_at" not in changes:
                 self._goal["updated_at"] = time.monotonic()
+
+    def map_server_ready(self) -> bool:
+        """True when the nav2 map_server load service is available (static)."""
+        node = self._node
+        return bool(node is not None and node.map_server_ready())
 
     def request_map_load(self, name: str, url: str) -> None:
         with self._lock:

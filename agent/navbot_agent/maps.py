@@ -147,6 +147,9 @@ class MapIndex:
             return None
 
         name = str(rel.with_suffix("")).replace(os.sep, "/")
+        # active_map.yaml is the boot/switch pointer (not a user-facing map).
+        if name == "active_map":
+            return None
         if name == "navbot_map":
             db_name = "navbot_rtabmap.db"
         else:

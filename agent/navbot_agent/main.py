@@ -262,27 +262,36 @@ def _moded_error(exc: "moded.ModedError") -> HTTPException:
 
 
 @api.post("/maps/{name:path}/load", status_code=202)
-async def load_map(name: str, request: Request) -> dict:
+def load_map(name: str, request: Request) -> dict:
     index: MapIndex = request.app.state.maps
     entry = index.get(name)
     if entry is None:
         raise HTTPException(status_code=404, detail="unknown map")
     robot: RobotState = request.app.state.robot
     snapshot = robot.snapshot()
-    if snapshot.get("mode") != "navigation":
+    if snapshot.get("mode") == "mapping":
         raise HTTPException(
-            status_code=409, detail="navigation mode is required")
-    if snapshot.get("nav2_active") is not True:
-        raise HTTPException(status_code=409, detail="nav2 is not active")
+            status_code=409, detail="stop mapping before switching maps")
     if (snapshot.get("goal") or {}).get("active"):
         raise HTTPException(
             status_code=409, detail="cancel the active goal first")
-    if (snapshot.get("map_load") or {}).get("active"):
-        raise HTTPException(
-            status_code=409, detail="a map load is already in progress")
-    map_url = f"/root/.ros/{entry.name}.yaml"
-    robot.request_map_load(entry.name, map_url)
-    return {"name": entry.name, "state": "queued", "map_url": map_url}
+    # Static mode with map_server up: persist the choice and hot-load it via
+    # map_server (a couple of seconds, no nav2 bounce). Otherwise (nav down or
+    # exploration/SLAM with no map_server) ask moded to (re)create static nav on
+    # the map, which also works to bootstrap from no map.
+    if robot.map_server_ready():
+        try:
+            prep = moded.persist_map(entry.name)
+        except moded.ModedError as exc:
+            raise _moded_error(exc) from exc
+        robot.request_map_load(entry.name, prep["map_url"])
+        return {"name": entry.name, "state": "queued", "hot": True,
+                "map_url": prep["map_url"]}
+    try:
+        result = moded.select_map(entry.name)
+    except moded.ModedError as exc:
+        raise _moded_error(exc) from exc
+    return {"name": entry.name, "state": "restarting", **result}
 
 
 @api.delete("/maps/{name:path}")
@@ -376,6 +385,24 @@ def stop_mapping(request: Request,
 def mapping_status() -> dict:
     try:
         return moded.status()
+    except moded.ModedError as exc:
+        raise _moded_error(exc) from exc
+
+
+@api.post("/exploration/start", status_code=202)
+def start_exploration() -> dict:
+    """SLAM (RTAB-Map) + nav2 with no static map / AMCL, for exploring."""
+    try:
+        return moded.start_exploration()
+    except moded.ModedError as exc:
+        raise _moded_error(exc) from exc
+
+
+@api.post("/exploration/stop", status_code=202)
+def stop_exploration() -> dict:
+    """Return from exploration to static-map navigation on the active map."""
+    try:
+        return moded.stop_exploration()
     except moded.ModedError as exc:
         raise _moded_error(exc) from exc
 
