@@ -25,34 +25,37 @@ stack on the Raspberry Pi 5). Keep secrets out (repo is public).
 - `bringup`: LD06 (`/scan`), Yahboom IMU + Madgwick (`/imu/data`), STM32 motor
   (`/cmd_vel`), static `base_link→laser` and `base_link→imu_link`. Privileged +
   `/dev` bind mount.
-- `localization`: `rtabmap_odom/icp_odometry`. `use_ekf:=false` (current) =
-  lidar-only: ICP publishes `/odom` + `odom→base_link`. `use_ekf:=true` feeds
-  `/odom_icp` to `robot_localization/ekf_node` (+ `/imu/data`), which owns
-  `/odom` + `odom→base_link`. RTAB-Map is off in static mode (`slam:=false`);
-  `slam:=true` adds `rtabmap` (`map→odom`, `/map`).
-- `navigation`: **static-map mode** (default): `map_server` loads the
-  **`data/localization/active_map.yaml`** pointer (`/map`) + `amcl`
-  (`map→odom`), then nav2 MPPI controller (holonomic/omni, 5 Hz, 15 steps, 4k
-  batch), NavFn planner, behaviors, BT navigator, velocity smoother, plus
-  `goal_pose_bridge` (`/goal_pose` -> `/navigate_to_pose`). `navbot-moded`
-  writes the pointer for the selected map; `static_map`/`map_yaml` come from
-  `NAVBOT_STATIC_MAP`/`NAVBOT_MAP_YAML`. `static_map:=false` runs nav2 on
-  RTAB-Map's `/map` instead (exploration; no map_server/AMCL).
-- TF: `map → odom → base_link → laser/imu_link` (map→odom from AMCL, or RTAB-Map
-  in exploration/SLAM mode).
-- Modes: static = `localization slam:=false` + `navigation static_map:=true`;
-  exploration = `slam:=true` + `static_map:=false` (RTAB-Map owns `/map`,
-  `map→odom`). `navbot-moded` flips them via `NAVBOT_SLAM`/`NAVBOT_STATIC_MAP`.
-  Do not run both map publishers.
+- `localization`: the **location backend** + `rtabmap_odom/icp_odometry`.
+  `use_ekf:=false` (current) = lidar-only: ICP publishes `/odom` +
+  `odom→base_link`. `use_ekf:=true` feeds `/odom_icp` to
+  `robot_localization/ekf_node` (+ `/imu/data`). Backend by `slam`:
+  `slam:=false` runs `map_server` (loads the `active_map.yaml` pointer) +
+  `amcl` (`/map`, `map→odom`); `slam:=true` runs `rtabmap` (SLAM; `/map`,
+  `map→odom`).
+- `navigation`: **nav2 core only, always on** (`static_map:=false`): MPPI
+  controller (holonomic/omni, 5 Hz, 15 steps, 4k batch), NavFn planner,
+  behaviors, BT navigator, velocity smoother, plus `goal_pose_bridge`
+  (`/goal_pose` -> `/navigate_to_pose`). It consumes `/map` + `map→odom` from
+  whatever backend `localization` provides, so switching static/exploration/
+  mapping never restarts (or rebuilds) nav2.
+- TF: `map → odom → base_link → laser/imu_link` (map→odom from AMCL in static,
+  or RTAB-Map in exploration/mapping).
+- Modes (all keep nav2 up; only the `localization`/`mapping` container swaps):
+  static = `localization slam:=false` (map_server+AMCL); exploration =
+  `slam:=true` (RTAB-Map); mapping = `--profile mapping` container. `navbot-moded`
+  flips `NAVBOT_SLAM`/`NAVBOT_STATIC_MAP`/`NAVBOT_MAP_YAML`. Do not run two
+  map/`map→odom` publishers or two odometry TF owners.
 - Command chain: controller/behaviors -> `cmd_vel_nav` -> velocity_smoother ->
   `/cmd_vel` -> STM32 driver.
 - `agent`: FastAPI + one rclpy node (`/status`, `/pose`, `/maps`, previews,
   `POST /goal`, `POST /cancel`, map load, mapping start/stop,
   `POST /exploration/start|stop`). Pose is composed from `/tf` so a UI can poll
   at 2 Hz; goals use the local `NavigateToPose` action and cancel also publishes
-  a brief zero `/cmd_vel`. Map load **hot-loads** through `map_server` when
-  static (seconds, no nav2 restart); when nav2 is down or in exploration it asks
-  `navbot-moded` to (re)start static nav on the map (one restart).
+  a brief zero `/cmd_vel`. Map load **hot-loads** through `map_server` when the
+  static backend is up (seconds, no nav2 restart); when it is not (exploration/
+  down) `navbot-moded` swaps the localization backend back to static (nav2 core
+  still not restarted). `mode=mapping` is driven by the helper's session marker
+  in `data/localization/.navbot-session.json` (nav2 runs during mapping too).
   `docker/Dockerfile.agent` is `FROM navbot:jazzy` + pip FastAPI/uvicorn, so it
   does not need a colcon rebuild. No `docker.sock`; modes are inferred from ROS,
   not Docker. Auth is off unless `NAVBOT_API_TOKEN` is set in `.env`
@@ -63,9 +66,12 @@ stack on the Raspberry Pi 5). Keep secrets out (repo is public).
   docker group). It owns allowlisted `docker compose` mode transitions the agent
   calls over localhost: mapping start/stop/save, static-map select/persist, and
   exploration start/stop. It also reconciles the boot mode (active map -> static,
-  no map -> exploration) on a fresh boot only. Active map is recorded in
+  no map -> exploration) on a fresh boot only. Mode switches only recreate the
+  light `localization` (or `mapping`) container; nav2 core is never restarted,
+  and a mapping session keeps nav2 running. Active map is recorded in
   `data/localization/active_map` (name) and `active_map.yaml` (pointer to the
-  selected map). Session state is `/tmp/navbot-moded-session.json`. The mapping
+  selected map). Session state is `data/localization/.navbot-session.json` (the
+  agent reads it for `mode=mapping`). The mapping
   container gets `NAVBOT_MAP_DB=/root/.ros/maps/<name>.db`; `navbot_map` uses
   `/root/.ros/navbot_rtabmap.db`.
 - `network_mode: host`, `ipc: host`, DDS `ROS_DOMAIN_ID=0`,
@@ -90,12 +96,12 @@ curl -s http://127.0.0.1:8091/healthz
 sudo systemctl restart navbot                    # recreate containers via unit
 docker compose --profile nav down
 
-# mapping session (keyboard drive)
-docker compose stop localization navigation
-docker compose --profile mapping up -d mapping   # slam:=true, use_ekf:=false
+# mapping session (keyboard drive; keep nav2 running, swap only localization)
+docker compose stop localization                   # stop the static/rtabmap backend
+docker compose --profile mapping up -d mapping     # slam:=true, use_ekf:=false
 # ... map_saver_cli -f /root/.ros/navbot_map ...
 docker compose stop mapping
-docker compose --profile nav up -d localization navigation
+curl -s -XPOST -d '{"name":"navbot_map"}' http://127.0.0.1:8091/maps/select
 
 # modes via the helper (the agent proxies these on /api/v1)
 curl -s -XPOST -d '{"name":"maps/layer1"}' http://127.0.0.1:8091/maps/select
@@ -128,15 +134,16 @@ Laptop RViz: `export ROS_DOMAIN_ID=0 ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`.
   reloaded and extended. A *new* map needs
   `sudo rm -f data/localization/navbot_rtabmap.db` (back up the old one first);
   files there are root-owned.
-- Mapping profile: stop `localization`+`navigation` first (single odometry/map
-  source), then `--profile mapping up -d mapping`; save with `map_saver_cli`.
-  Never run `mapping` next to AMCL/map_server.
-- Static mode needs `./data/localization` mounted read-only in the navigation
-  container; `map_server` loads `/root/.ros/active_map.yaml` (pointer to the
-  active map). Switching maps while static hot-loads via `map_server/load_map`
-  (a couple of seconds, no nav2 bounce); switching while nav is down or in
-  exploration restarts nav2. AMCL starts at map pose `(0,0,0)`; re-seed with
-  **Set pose** if the robot looks misplaced.
+- Mapping profile: stop only `localization` (single odometry source), then
+  `--profile mapping up -d mapping`; nav2 keeps running on the live map. Save
+  with `map_saver_cli`. Never run `mapping` next to the static `localization`
+  backend (dual map/odom).
+- `map_server`+AMCL run in the **localization** container (static backend), not
+  in `navigation`; both mount `./data/localization` (navigation ro). nav2 core
+  consumes `/map` + `map→odom`, so mode switches never restart nav2. Map
+  switching while static hot-loads via `map_server/load_map` (seconds); from
+  exploration/down it recreates only `localization`. AMCL starts at map pose
+  `(0,0,0)`; re-seed with **Set pose** if the robot looks misplaced.
 - TF ownership follows `use_ekf`: `true` -> EKF owns `odom→base_link` and ICP
   publishes `/odom_icp` with `publish_tf=False`; `false` -> ICP publishes
   `/odom` and owns the TF. Never run both at once.
@@ -167,13 +174,15 @@ Laptop RViz: `export ROS_DOMAIN_ID=0 ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`.
   `expandable` only if its RTAB-Map DB exists (`navbot_map` ->
   `navbot_rtabmap.db`, others -> `maps/<name>.db`). Stop & save runs
   `map_saver_cli` (retries with a 20 s subscription timeout), stops the
-  `mapping` profile, marks the saved map active, and restarts
-  localization/navigation on it; re-seed AMCL with **Set pose** afterwards.
+  `mapping` profile, marks the saved map active, and restarts the static
+  `localization` backend on it (nav2 keeps running); re-seed AMCL with **Set
+  pose** afterwards.
 - Live mapping is available at `GET /api/v1/map/live.png` (agent renders the
   current OccupancyGrid). The UI shows it during `mode=mapping`; RViz is optional.
-- Mode inference prioritizes the nav2 lifecycle state over `/map` publisher
-  discovery, because stopped containers' publisher endpoints can linger in DDS
-  and otherwise make `mode` look like `navigation` during mapping.
+- nav2 now runs during mapping too, so `mode` is `navigation` unless the agent
+  sees `data/localization/.navbot-session.json` (mapping) - then it reports
+  `mode=mapping` and rejects goals. `/map` publisher info lingers in DDS, so it
+  is only a secondary signal.
 - AMCL's `initialpose` validator rejects quaternions whose norm differs from 1
   by >=1e-4. If publishing manually, compute `z=sin(yaw/2), w=cos(yaw/2)` with
   full precision (rounded values can be "malformed").
@@ -191,9 +200,9 @@ Laptop RViz: `export ROS_DOMAIN_ID=0 ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`.
 - Waypoint accuracy measured ~0.10 m at `xy_goal_tolerance: 0.10` (0.5 m goal
   to `(-0.045,-0.127)`, 0.108 m short). Tighter is limited by the base stopping
   below ~0.1 m/s. Goal is `0.10/0.20`.
-- Restarting the `navigation` container resets AMCL to `initial_pose` (0,0).
-  Re-seed via `/initialpose`/RViz after any navigation restart, or nav2 will
-  drive to the wrong place.
+- Restarting the `localization` container (static backend) resets AMCL to
+  `initial_pose` (0,0). Re-seed via `/initialpose`/RViz after a static-backend
+  restart or map change, or nav2 will drive to the wrong place.
 - The Pi has no RTC: `navbot.service` waits for `NTPSynchronized=yes` before
   starting. If containers start before NTP, the clock jump leaves stale TF
   (AMCL drops scans, nav2 throws `Extrapolation Error`); restart the unit once

@@ -209,17 +209,20 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/maps/maps/kitchen/load
 
 ## Navigation modes
 
-- **Static (default)**: `localization` runs with `slam:=false` (ICP only);
-  `navigation` runs `map_server` + `amcl` and loads the
-  `data/localization/active_map.yaml` pointer (the map selected via
-  `navbot-moded`). AMCL starts at map pose `(0,0,0)` and publishes `map→odom`.
+nav2 core (`navigation`) always runs (`static_map:=false`) and consumes `/map` +
+`map→odom` from the `localization` container, so mode switches never restart
+nav2. Only the light `localization` backend swaps:
+
+- **Static (default)**: `localization` runs `slam:=false` (ICP + `map_server` +
+  `amcl`) and loads the `data/localization/active_map.yaml` pointer (the map
+  selected via `navbot-moded`). AMCL starts at map pose `(0,0,0)`.
 - **Odometry source**: `use_ekf:=false` (current) = lidar ICP only, publishing
   `/odom` + `odom→base_link`; `use_ekf:=true` = ICP + IMU via
   `robot_localization` (ICP publishes `/odom_icp`, EKF owns the TF).
-- **Exploration / SLAM**: `localization` runs with `slam:=true` (RTAB-Map owns
-  `map→odom` and `/map`); `navigation` runs `static_map:=false` (no
-  map_server/AMCL). `navbot-moded` uses this as the boot fallback when no map
-  exists and via `POST /api/v1/exploration/start|stop`.
+- **Exploration / SLAM**: `localization` runs `slam:=true` (RTAB-Map owns
+  `map→odom` and `/map`). `navbot-moded` uses this as the boot fallback when no
+  map exists and via `POST /api/v1/exploration/start|stop`.
+- **Mapping**: the `mapping` profile container runs RTAB-Map; nav2 keeps running.
 
 The launch args come from env that `navbot-moded` sets (`NAVBOT_SLAM`,
 `NAVBOT_STATIC_MAP`, `NAVBOT_MAP_YAML`, `NAVBOT_USE_EKF`) over the `compose.yaml`
@@ -276,12 +279,13 @@ works but does not update the boot pointer.
 
 ## Making a new map (keyboard drive)
 
-The `mapping` profile runs RTAB-Map SLAM + ICP (no AMCL/map_server). Stop the
-normal localization/navigation first so only one odometry/map source runs.
+The `mapping` profile runs RTAB-Map SLAM + ICP (no AMCL/map_server). Stop only
+the static `localization` backend so one odometry/map source runs; nav2 keeps
+running on the live map.
 
 ```bash
 cd ~/navbot_docker
-docker compose stop localization navigation
+docker compose stop localization
 
 # Fresh graph for a NEW map (back up old DB + map first; files are root-owned).
 cp data/localization/navbot_rtabmap.db  data/localization/navbot_rtabmap.db.bak

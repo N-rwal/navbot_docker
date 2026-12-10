@@ -11,13 +11,13 @@ optional `robot_localization` EKF fuses it with the IMU yaw/yaw-rate into
 `odom→base_link` directly. The current `compose.yaml` runs **lidar-only**
 (`use_ekf:=false`) while the IMU fusion behaviour is being validated.
 
-Navigation runs in **static-map mode**: `map_server` loads the map selected via
-`navbot-moded` (through the `data/localization/active_map.yaml` pointer) and
-**AMCL** provides `map→odom`. Switching maps while static hot-loads through
-`map_server` in a couple of seconds (no nav2 restart). The `localization`
-service runs ICP only (`slam:=false`). `navbot-moded` also supports an
-**exploration** mode (`slam:=true` + nav2 `static_map:=false`, RTAB-Map owns
-`map→odom`/`/map`), used as the boot fallback when no map exists.
+**nav2 core runs continuously** (`navigation`, `static_map:=false`) and consumes
+`/map` + `map→odom` from the `localization` container, which runs the location
+backend: **map_server + AMCL** on the selected map (`active_map.yaml` pointer)
+in static mode, or **RTAB-Map** in exploration/mapping. Only that light
+container swaps, so switching modes/maps never restarts nav2. Static map
+switching hot-loads through `map_server` (seconds). `navbot-moded` also starts
+**exploration** (RTAB-Map) as the boot fallback when no map exists.
 
 A `goal_pose_bridge` node in the navigation container maps the standard
 `/goal_pose` (`geometry_msgs/PoseStamped`) to nav2's `NavigateToPose` action, so
@@ -35,8 +35,8 @@ access to `docker.sock`.
 | Service | Runs | Publishes |
 |---|---|---|
 | `bringup` | LD06 driver, Yahboom IMU driver + Madgwick, STM32 motor driver, static `base_link→laser` and `base_link→imu_link` | `/scan`, `/imu/data_raw`, `/imu/data`, `/imu/mag`, `/tf_static`; subscribes `/cmd_vel` |
-| `localization` | `rtabmap_odom/icp_odometry`, optional `robot_localization/ekf_node` (+ `rtabmap_slam/rtabmap` when `slam:=true`) | `/odom` + `odom→base_link` (ICP, or EKF when `use_ekf:=true`); with `slam:=true`: `map→odom` + `/map` |
-| `navigation` | `map_server`, `amcl`, nav2 `controller_server`, `planner_server`, `behavior_server`, `bt_navigator`, `velocity_smoother`, `goal_pose_bridge` | `/map` (static), `map→odom` (AMCL), costmaps, nav2 actions; `/cmd_vel` (smoothed); subscribes `/goal_pose` |
+| `localization` | `rtabmap_odom/icp_odometry`, optional `robot_localization/ekf_node`; backend: `map_server`+`amcl` (`slam:=false`) or `rtabmap_slam/rtabmap` (`slam:=true`) | `/odom` + `odom→base_link`; static: `/map` + `map→odom` (AMCL); SLAM: `/map` + `map→odom` (RTAB-Map) |
+| `navigation` | nav2 `controller_server`, `planner_server`, `behavior_server`, `bt_navigator`, `velocity_smoother`, `goal_pose_bridge` (always on, `static_map:=false`) | costmaps, nav2 actions; `/cmd_vel` (smoothed); subscribes `/goal_pose`, `/map`, `map→odom` |
 | `agent` | `navbot_agent` (FastAPI + one rclpy node; `docker/Dockerfile.agent`) | HTTP on `:8080`: status, live pose, maps/previews, goal/cancel; no Docker access |
 
 ### TF tree (static mode)
@@ -99,12 +99,12 @@ Teleop (Pi or laptop on the same network):
 ros2 run teleop_twist_keyboard teleop_twist_keyboard
 ```
 
-**New map, then navigate:** stop the normal localization/navigation, back up
-the DB/map, start the `mapping` profile, drive with teleop, save the map, then
-restart static navigation:
+**New map, then navigate:** stop the static `localization` backend (nav2 stays
+up), back up the DB/map, start the `mapping` profile, drive with teleop, save
+the map, then bring the static backend back:
 
 ```bash
-docker compose stop localization navigation
+docker compose stop localization
 cp data/localization/navbot_rtabmap.db data/localization/navbot_rtabmap.db.bak
 sudo rm -f data/localization/navbot_rtabmap.db          # fresh map
 docker compose --profile mapping up -d mapping
@@ -143,13 +143,13 @@ docker exec navbot-localization bash -lc \
    ros2 run nav2_map_server map_saver_cli -f /root/.ros/navbot_map'
 ```
 
-Switch modes through `navbot-moded` (the agent proxies these); it drives the
-`NAVBOT_SLAM`/`NAVBOT_STATIC_MAP` env that `compose.yaml` feeds to the launches:
+Switch modes through `navbot-moded` (the agent proxies these). nav2
+(`navigation`, `static_map:=false`) is always on; only the `localization`
+backend is recreated:
 ```
-static:       localization slam:=false + navigation static_map:=true
-              (loads the active_map.yaml pointer; AMCL)
-exploration:  localization slam:=true  + navigation static_map:=false
-              (RTAB-Map owns map->odom + /map; no AMCL/map_server)
+static:       localization slam:=false  (map_server + AMCL on active_map.yaml)
+exploration:  localization slam:=true   (RTAB-Map owns /map + map->odom)
+mapping:      --profile mapping container (RTAB-Map); nav2 keeps running
 
 curl -s -XPOST -d '{"name":"maps/layer1"}' http://127.0.0.1:8091/maps/select
 curl -s -XPOST http://127.0.0.1:8091/exploration/start
@@ -262,8 +262,8 @@ gitignored.
 | File | Purpose |
 |---|---|
 | `src/navbot_docker_bringup/launch/bringup.launch.py` | lidar/imu/motor/TF bringup; `lidar_port` arg |
-| `src/navbot_docker_bringup/launch/localization.launch.py` | ICP (+ EKF with `use_ekf:=true`, + RTAB-Map with `slam:=true`); `database_path` arg |
-| `src/navbot_docker_bringup/launch/navigation.launch.py` | map_server + AMCL + nav2 nodes + goal bridge + lifecycle manager; `static_map`, `map_yaml` args (set by moded via `NAVBOT_STATIC_MAP`/`NAVBOT_MAP_YAML`) |
+| `src/navbot_docker_bringup/launch/localization.launch.py` | ICP (+ EKF with `use_ekf:=true`); backend `map_server`+AMCL (`slam:=false`, `map_yaml` arg) or RTAB-Map (`slam:=true`, `database_path` arg) |
+| `src/navbot_docker_bringup/launch/navigation.launch.py` | nav2 core (controller/planner/behavior/BT/smoother) + goal bridge; runs `static_map:=false`, consuming `/map` + `map→odom` |
 | `src/navbot_goal_bridge/` | `/goal_pose` (PoseStamped) -> nav2 `NavigateToPose` (Jazzy side) |
 | `src/navbot_docker_bringup/config/motor_params.yaml` | STM32 port/baud, PWM, gains, timeout |
 | `src/navbot_docker_bringup/config/imu_filter_param.yaml` | Madgwick (ENU, mag on) |

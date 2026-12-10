@@ -11,9 +11,13 @@ from launch_ros.actions import Node
 def generate_launch_description():
     bringup_dir = get_package_share_directory('navbot_docker_bringup')
     ekf_params = os.path.join(bringup_dir, 'config', 'ekf.yaml')
+    nav2_params = os.path.join(bringup_dir, 'config', 'nav2_params.yaml')
 
     use_sim_time = LaunchConfiguration('use_sim_time')
     database_path = LaunchConfiguration('database_path')
+    map_yaml = LaunchConfiguration('map_yaml')
+    # Nav2 nodes publish transforms in the global namespace.
+    tf_remaps = [('/tf', 'tf'), ('/tf_static', 'tf_static')]
     # slam:=true  -> ICP + RTAB-Map (map->odom, /map)
     # slam:=false -> odometry only (static map + AMCL mode)
     slam = LaunchConfiguration('slam')
@@ -96,6 +100,41 @@ def generate_launch_description():
         condition=IfCondition(slam),
     )
 
+    # Static-map location backend (map_server + AMCL) lives HERE, not in the
+    # navigation container, so nav2 can run continuously in static_map:=false
+    # mode and switching static <-> exploration only restarts this light
+    # container (no ~40s nav2/bt_navigator bounce).
+    map_server = Node(
+        package='nav2_map_server',
+        executable='map_server',
+        name='map_server',
+        output='screen',
+        parameters=[nav2_params, {'use_sim_time': use_sim_time,
+                                  'yaml_filename': map_yaml}],
+        remappings=tf_remaps,
+        condition=UnlessCondition(slam),
+    )
+
+    amcl = Node(
+        package='nav2_amcl',
+        executable='amcl',
+        name='amcl',
+        output='screen',
+        parameters=[nav2_params, {'use_sim_time': use_sim_time}],
+        remappings=tf_remaps,
+        condition=UnlessCondition(slam),
+    )
+
+    lifecycle_localization = Node(
+        package='nav2_lifecycle_manager',
+        executable='lifecycle_manager',
+        name='lifecycle_manager_localization',
+        output='screen',
+        parameters=[{'autostart': True,
+                     'node_names': ['map_server', 'amcl']}],
+        condition=UnlessCondition(slam),
+    )
+
     return LaunchDescription([
         DeclareLaunchArgument(
             'use_sim_time', default_value='false',
@@ -104,9 +143,12 @@ def generate_launch_description():
             'database_path', default_value='/root/.ros/navbot_rtabmap.db',
             description='RTAB-Map database path'),
         DeclareLaunchArgument(
+            'map_yaml', default_value='/root/.ros/active_map.yaml',
+            description='Static map yaml for map_server (slam:=false)'),
+        DeclareLaunchArgument(
             'slam', default_value='true',
-            description='Run RTAB-Map (true) or odometry-only for static '
-                        'map + AMCL navigation (false)'),
+            description='Run RTAB-Map (true) or map_server+AMCL static '
+                        'location backend (false)'),
         DeclareLaunchArgument(
             'use_ekf', default_value='true',
             description='Fuse ICP odom + IMU with robot_localization (false = '
@@ -115,4 +157,7 @@ def generate_launch_description():
         icp_for_ekf,
         ekf,
         rtabmap,
+        map_server,
+        amcl,
+        lifecycle_localization,
     ])
