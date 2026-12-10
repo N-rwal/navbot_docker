@@ -209,19 +209,23 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/maps/maps/kitchen/load
 
 ## Navigation modes
 
-- **Static (current default)**: `localization` runs with `slam:=false` (ICP
-  only); `navigation` runs `map_server` + `amcl` and loads
-  `data/localization/navbot_map.yaml`. AMCL starts at map pose `(0,0,0)` and
-  publishes `map→odom`; `/map` is the 98x74 pgm.
+- **Static (default)**: `localization` runs with `slam:=false` (ICP only);
+  `navigation` runs `map_server` + `amcl` and loads the
+  `data/localization/active_map.yaml` pointer (the map selected via
+  `navbot-moded`). AMCL starts at map pose `(0,0,0)` and publishes `map→odom`.
 - **Odometry source**: `use_ekf:=false` (current) = lidar ICP only, publishing
   `/odom` + `odom→base_link`; `use_ekf:=true` = ICP + IMU via
   `robot_localization` (ICP publishes `/odom_icp`, EKF owns the TF).
-- **SLAM**: `localization` runs with `slam:=true` (RTAB-Map owns `map→odom` and
-  `/map`); start `navigation` with `static_map:=false` (no map_server/AMCL).
+- **Exploration / SLAM**: `localization` runs with `slam:=true` (RTAB-Map owns
+  `map→odom` and `/map`); `navigation` runs `static_map:=false` (no
+  map_server/AMCL). `navbot-moded` uses this as the boot fallback when no map
+  exists and via `POST /api/v1/exploration/start|stop`.
 
-The launch args are set in `compose.yaml` / passed on the `ros2 launch` line.
-Never run RTAB-Map and map_server/AMCL together, nor two odometry TF owners
-(duplicate `/map`/`map→odom` or `odom→base_link`).
+The launch args come from env that `navbot-moded` sets (`NAVBOT_SLAM`,
+`NAVBOT_STATIC_MAP`, `NAVBOT_MAP_YAML`, `NAVBOT_USE_EKF`) over the `compose.yaml`
+defaults. `navbot-moded` reconciles the boot mode on a fresh boot (active map ->
+static, no map -> exploration). Never run RTAB-Map and map_server/AMCL together,
+nor two odometry TF owners (duplicate `/map`/`map→odom` or `odom→base_link`).
 
 ## Data persistence
 
@@ -241,8 +245,10 @@ docker exec navbot-localization bash -lc \
    ros2 run nav2_map_server map_saver_cli -f /root/.ros/navbot_map'
 ```
 
-In static mode, `navbot_map.yaml` is what `map_server` loads on the next
-restart; in SLAM mode nav2 consumes RTAB-Map's live `/map` instead.
+In static mode, `map_server` loads the `active_map.yaml` pointer on the next
+restart, so select the saved map (`navbot-moded /maps/select`, or the agent
+`POST /api/v1/maps/<name>/load`). In exploration/SLAM mode nav2 consumes
+RTAB-Map's live `/map` instead.
 
 ## Switching maps live
 
@@ -261,8 +267,12 @@ docker exec navbot-navigation bash -lc \
 map_server republishes `/map` (transient-local), the global costmap static
 layer resizes, and AMCL logs `Received a new map`. Then set the initial pose
 (RViz **2D Pose Estimate** → `/initialpose`) to re-localize on the new map.
-This only lasts until restart: `map_server`'s startup `yaml_filename` (or the
-`map_yaml` launch arg) still points at the old map.
+
+Prefer `POST /api/v1/maps/<name>/load`: it writes the `active_map.yaml` pointer
+(so the choice survives restart) and, when static, hot-loads via `map_server`
+(a couple of seconds, no nav2 restart). When nav is down or in exploration it
+restarts static nav on the map. A raw `map_server/load_map` call above still
+works but does not update the boot pointer.
 
 ## Making a new map (keyboard drive)
 
@@ -295,15 +305,15 @@ docker exec navbot-mapping bash -lc \
    ros2 run nav2_map_server map_saver_cli -f /root/.ros/navbot_map'
 ```
 
-Return to static navigation:
+Return to static navigation and make the saved map active:
 ```bash
 docker compose stop mapping
-docker compose --profile nav up -d localization navigation
-# or: sudo systemctl restart navbot
+curl -s -XPOST -d '{"name":"navbot_map"}' http://127.0.0.1:8091/maps/select
 ```
-Set the AMCL initial pose in RViz (2D Pose Estimate). To keep several maps, save
-under `data/localization/maps/<name>` and start navigation with
-`map_yaml:=/root/.ros/maps/<name>.yaml` or use `/map_server/load_map`.
+(The agent's **Stop & save** does this automatically for the session's map.)
+Set the AMCL initial pose in RViz (2D Pose Estimate). To keep several maps, use
+the agent's mapping start with a name (saved under `data/localization/maps/`)
+and switch later with `POST /api/v1/maps/maps/<name>/load` — hot in static mode.
 
 ## Reloading config changes
 

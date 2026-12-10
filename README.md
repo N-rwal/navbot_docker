@@ -11,10 +11,13 @@ optional `robot_localization` EKF fuses it with the IMU yaw/yaw-rate into
 `odom→base_link` directly. The current `compose.yaml` runs **lidar-only**
 (`use_ekf:=false`) while the IMU fusion behaviour is being validated.
 
-Navigation currently runs in **static-map mode**: `map_server` loads the saved
-`navbot_map.pgm` and **AMCL** provides `map→odom`. The `localization` service
-runs ICP only (`slam:=false`). Set `slam:=true` there to run RTAB-Map instead
-(it then owns `map→odom`/`/map`; disable `static_map` in the nav launch).
+Navigation runs in **static-map mode**: `map_server` loads the map selected via
+`navbot-moded` (through the `data/localization/active_map.yaml` pointer) and
+**AMCL** provides `map→odom`. Switching maps while static hot-loads through
+`map_server` in a couple of seconds (no nav2 restart). The `localization`
+service runs ICP only (`slam:=false`). `navbot-moded` also supports an
+**exploration** mode (`slam:=true` + nav2 `static_map:=false`, RTAB-Map owns
+`map→odom`/`/map`), used as the boot fallback when no map exists.
 
 A `goal_pose_bridge` node in the navigation container maps the standard
 `/goal_pose` (`geometry_msgs/PoseStamped`) to nav2's `NavigateToPose` action, so
@@ -52,7 +55,7 @@ In SLAM mode, `rtabmap` owns `map→odom` instead of AMCL.
                         └─ use_ekf:=true  ─► /odom_icp ─► ekf_node ─► /odom + TF
 /imu/data_raw ─► imu_filter_madgwick ─► /imu/data (EKF input when enabled)
 
-data/localization/navbot_map.yaml ─► map_server ─► /map ─► nav2 global costmap
+data/localization/active_map.yaml ─► map_server ─► /map ─► nav2 global costmap
 /scan + /odom ─► amcl ─► map→odom
 
 PC /goal_pose (PoseStamped) ─► goal_pose_bridge ─► nav2 NavigateToPose
@@ -110,7 +113,8 @@ docker exec navbot-mapping bash -lc \
   'source /opt/ros/jazzy/setup.bash && \
    ros2 run nav2_map_server map_saver_cli -f /root/.ros/navbot_map'
 docker compose stop mapping
-docker compose --profile nav up -d localization navigation
+# mark the saved map active + start static nav (AMCL) on it:
+curl -s -XPOST -d '{"name":"navbot_map"}' http://127.0.0.1:8091/maps/select
 ```
 Details in [`docs/OPERATIONS.md`](docs/OPERATIONS.md).
 
@@ -139,13 +143,18 @@ docker exec navbot-localization bash -lc \
    ros2 run nav2_map_server map_saver_cli -f /root/.ros/navbot_map'
 ```
 
-Switch modes (via the launch args, then restart the affected services):
+Switch modes through `navbot-moded` (the agent proxies these); it drives the
+`NAVBOT_SLAM`/`NAVBOT_STATIC_MAP` env that `compose.yaml` feeds to the launches:
 ```
-static (current): localization slam:=false  + navigation static_map:=true
-SLAM:             localization slam:=true   + navigation static_map:=false
+static:       localization slam:=false + navigation static_map:=true
+              (loads the active_map.yaml pointer; AMCL)
+exploration:  localization slam:=true  + navigation static_map:=false
+              (RTAB-Map owns map->odom + /map; no AMCL/map_server)
+
+curl -s -XPOST -d '{"name":"maps/layer1"}' http://127.0.0.1:8091/maps/select
+curl -s -XPOST http://127.0.0.1:8091/exploration/start
+curl -s -XPOST http://127.0.0.1:8091/exploration/stop
 ```
-`compose.yaml` currently pins `slam:=false` and the nav launch defaults to
-`static_map:=true`.
 
 ## RViz (laptop)
 
@@ -195,11 +204,13 @@ curl -s http://10.8.0.65:8080/api/v1/status | python3 -m json.tool
 | `POST /api/v1/cancel` (alias `/stop`) | cancel the active goal + brief zero-`cmd_vel` burst |
 | `POST /api/v1/initialpose` | `{x,y,yaw}` -> AMCL `/initialpose` (normalized quaternion) |
 | `GET /api/v1/map/live.png` | current `/map` as PNG, for live mapping in the UI |
-| `POST /api/v1/maps/{name}/load` | live `map_server/load_map`; re-seed AMCL afterwards |
+| `POST /api/v1/maps/{name}/load` | select a map: hot-loads via `map_server` when static (seconds); restarts static nav when down/exploration |
 | `DELETE /api/v1/maps/{name}` | delete a non-active map's YAML/PGM/DB; `navbot_map` is reserved |
-| `GET /api/v1/mapping` | host helper session/container status |
+| `GET /api/v1/mapping` | host helper session/container status + `active_map` |
 | `POST /api/v1/mapping/start` | `{name, expand}`: new RTAB-Map map or extend an existing DB |
-| `POST /api/v1/mapping/stop` | save the map, stop mapping, restart navigation |
+| `POST /api/v1/mapping/stop` | save the map, mark it active, restart navigation on it |
+| `POST /api/v1/exploration/start` | RTAB-Map SLAM + nav2 (`static_map:=false`, no AMCL) |
+| `POST /api/v1/exploration/stop` | return to static nav on the active map |
 | `GET /openapi.json`, `/docs` | OpenAPI schema and docs |
 
 - `mode` is inferred from `/map` publishers + the nav2 lifecycle service
@@ -252,7 +263,7 @@ gitignored.
 |---|---|
 | `src/navbot_docker_bringup/launch/bringup.launch.py` | lidar/imu/motor/TF bringup; `lidar_port` arg |
 | `src/navbot_docker_bringup/launch/localization.launch.py` | ICP (+ EKF with `use_ekf:=true`, + RTAB-Map with `slam:=true`); `database_path` arg |
-| `src/navbot_docker_bringup/launch/navigation.launch.py` | map_server + AMCL + nav2 nodes + goal bridge + lifecycle manager; `static_map`, `map_yaml` args |
+| `src/navbot_docker_bringup/launch/navigation.launch.py` | map_server + AMCL + nav2 nodes + goal bridge + lifecycle manager; `static_map`, `map_yaml` args (set by moded via `NAVBOT_STATIC_MAP`/`NAVBOT_MAP_YAML`) |
 | `src/navbot_goal_bridge/` | `/goal_pose` (PoseStamped) -> nav2 `NavigateToPose` (Jazzy side) |
 | `src/navbot_docker_bringup/config/motor_params.yaml` | STM32 port/baud, PWM, gains, timeout |
 | `src/navbot_docker_bringup/config/imu_filter_param.yaml` | Madgwick (ENU, mag on) |
@@ -261,7 +272,7 @@ gitignored.
 | `agent/navbot_agent/` | HTTP API (FastAPI app, rclpy state cache, TF pose, goal/cancel, map previews) |
 | `docker/Dockerfile.agent` | agent image (`FROM navbot:jazzy` + FastAPI/uvicorn) |
 | `.env.example` | agent token/CORS/port knobs (copy to `.env`, gitignored) |
-| `scripts/navbot-moded.py` | localhost allowlisted mapping mode/save helper |
+| `scripts/navbot-moded.py` | localhost allowlisted helper: mapping save, map select/persist, exploration, boot reconcile |
 | `scripts/navbot-moded.service` | systemd unit for `navbot-moded` (as `vrtb`) |
 | `compose.yaml` | services, launch args, DDS env, device/data mounts |
 
@@ -273,6 +284,8 @@ Common knobs:
 - ICP: `scan_range_min/max`, `Reg/Force3DoF`.
 - Odometry source: `use_ekf:=false` (current) = lidar ICP only;
   `use_ekf:=true` = ICP + IMU EKF.
+- Mode switches (set by `navbot-moded`, not usually manual): `NAVBOT_SLAM`,
+  `NAVBOT_STATIC_MAP`, `NAVBOT_MAP_YAML`, `NAVBOT_USE_EKF` feed the launches.
 - EKF: `odom0_config` (ICP) / `imu0_config` (IMU), `imu0_relative`,
   `frequency`; the EKF publishes `/odom` and `odom→base_link`.
 - Goal bridge: `goal_topic` (default `/goal_pose`), `action_name`

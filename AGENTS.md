@@ -30,23 +30,29 @@ stack on the Raspberry Pi 5). Keep secrets out (repo is public).
   `/odom_icp` to `robot_localization/ekf_node` (+ `/imu/data`), which owns
   `/odom` + `odom→base_link`. RTAB-Map is off in static mode (`slam:=false`);
   `slam:=true` adds `rtabmap` (`map→odom`, `/map`).
-- `navigation`: **static-map mode** (default): `map_server` loads
-  `data/localization/navbot_map.yaml` (`/map`) + `amcl` (`map→odom`), then nav2
-  MPPI controller (holonomic/omni, 5 Hz, 15 steps, 4k batch), NavFn planner,
-  behaviors, BT navigator,
-  velocity smoother,
-  plus `goal_pose_bridge` (`/goal_pose` -> `/navigate_to_pose`).
-  `static_map:=false` runs nav2 on RTAB-Map's `/map` instead (no map_server/AMCL).
+- `navigation`: **static-map mode** (default): `map_server` loads the
+  **`data/localization/active_map.yaml`** pointer (`/map`) + `amcl`
+  (`map→odom`), then nav2 MPPI controller (holonomic/omni, 5 Hz, 15 steps, 4k
+  batch), NavFn planner, behaviors, BT navigator, velocity smoother, plus
+  `goal_pose_bridge` (`/goal_pose` -> `/navigate_to_pose`). `navbot-moded`
+  writes the pointer for the selected map; `static_map`/`map_yaml` come from
+  `NAVBOT_STATIC_MAP`/`NAVBOT_MAP_YAML`. `static_map:=false` runs nav2 on
+  RTAB-Map's `/map` instead (exploration; no map_server/AMCL).
 - TF: `map → odom → base_link → laser/imu_link` (map→odom from AMCL, or RTAB-Map
-  in SLAM mode).
+  in exploration/SLAM mode).
 - Modes: static = `localization slam:=false` + `navigation static_map:=true`;
-  SLAM = `slam:=true` + `static_map:=false`. Do not run both map publishers.
+  exploration = `slam:=true` + `static_map:=false` (RTAB-Map owns `/map`,
+  `map→odom`). `navbot-moded` flips them via `NAVBOT_SLAM`/`NAVBOT_STATIC_MAP`.
+  Do not run both map publishers.
 - Command chain: controller/behaviors -> `cmd_vel_nav` -> velocity_smoother ->
   `/cmd_vel` -> STM32 driver.
 - `agent`: FastAPI + one rclpy node (`/status`, `/pose`, `/maps`, previews,
-  `POST /goal`, `POST /cancel`, map load, mapping start/stop). Pose is composed
-  from `/tf` so a UI can poll at 2 Hz; goals use the local `NavigateToPose`
-  action and cancel also publishes a brief zero `/cmd_vel`.
+  `POST /goal`, `POST /cancel`, map load, mapping start/stop,
+  `POST /exploration/start|stop`). Pose is composed from `/tf` so a UI can poll
+  at 2 Hz; goals use the local `NavigateToPose` action and cancel also publishes
+  a brief zero `/cmd_vel`. Map load **hot-loads** through `map_server` when
+  static (seconds, no nav2 restart); when nav2 is down or in exploration it asks
+  `navbot-moded` to (re)start static nav on the map (one restart).
   `docker/Dockerfile.agent` is `FROM navbot:jazzy` + pip FastAPI/uvicorn, so it
   does not need a colcon rebuild. No `docker.sock`; modes are inferred from ROS,
   not Docker. Auth is off unless `NAVBOT_API_TOKEN` is set in `.env`
@@ -54,10 +60,13 @@ stack on the Raspberry Pi 5). Keep secrets out (repo is public).
   origins come from `NAVBOT_API_CORS_ORIGINS` (a reverse proxy makes it
   unnecessary).
 - `navbot-moded`: host systemd helper (`127.0.0.1:8091`, runs as `vrtb` with
-  docker group). It owns allowlisted `docker compose` mapping start/stop/save;
-  the agent calls it over localhost. Session state is
-  `/tmp/navbot-moded-session.json`. The mapping container gets
-  `NAVBOT_MAP_DB=/root/.ros/maps/<name>.db`; `navbot_map` uses
+  docker group). It owns allowlisted `docker compose` mode transitions the agent
+  calls over localhost: mapping start/stop/save, static-map select/persist, and
+  exploration start/stop. It also reconciles the boot mode (active map -> static,
+  no map -> exploration) on a fresh boot only. Active map is recorded in
+  `data/localization/active_map` (name) and `active_map.yaml` (pointer to the
+  selected map). Session state is `/tmp/navbot-moded-session.json`. The mapping
+  container gets `NAVBOT_MAP_DB=/root/.ros/maps/<name>.db`; `navbot_map` uses
   `/root/.ros/navbot_rtabmap.db`.
 - `network_mode: host`, `ipc: host`, DDS `ROS_DOMAIN_ID=0`,
   `ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`.
@@ -87,6 +96,11 @@ docker compose --profile mapping up -d mapping   # slam:=true, use_ekf:=false
 # ... map_saver_cli -f /root/.ros/navbot_map ...
 docker compose stop mapping
 docker compose --profile nav up -d localization navigation
+
+# modes via the helper (the agent proxies these on /api/v1)
+curl -s -XPOST -d '{"name":"maps/layer1"}' http://127.0.0.1:8091/maps/select
+curl -s -XPOST http://127.0.0.1:8091/exploration/start
+curl -s -XPOST http://127.0.0.1:8091/exploration/stop
 ```
 
 Boot unit: `navbot.service` runs `docker compose --profile nav up -d` and waits
@@ -118,8 +132,11 @@ Laptop RViz: `export ROS_DOMAIN_ID=0 ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`.
   source), then `--profile mapping up -d mapping`; save with `map_saver_cli`.
   Never run `mapping` next to AMCL/map_server.
 - Static mode needs `./data/localization` mounted read-only in the navigation
-  container (map_server loads `/root/.ros/navbot_map.yaml`). The saved pgm is
-  98x74; AMCL starts at map pose `(0,0,0)`.
+  container; `map_server` loads `/root/.ros/active_map.yaml` (pointer to the
+  active map). Switching maps while static hot-loads via `map_server/load_map`
+  (a couple of seconds, no nav2 bounce); switching while nav is down or in
+  exploration restarts nav2. AMCL starts at map pose `(0,0,0)`; re-seed with
+  **Set pose** if the robot looks misplaced.
 - TF ownership follows `use_ekf`: `true` -> EKF owns `odom→base_link` and ICP
   publishes `/odom_icp` with `publish_tf=False`; `false` -> ICP publishes
   `/odom` and owns the TF. Never run both at once.
@@ -150,8 +167,8 @@ Laptop RViz: `export ROS_DOMAIN_ID=0 ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`.
   `expandable` only if its RTAB-Map DB exists (`navbot_map` ->
   `navbot_rtabmap.db`, others -> `maps/<name>.db`). Stop & save runs
   `map_saver_cli` (retries with a 20 s subscription timeout), stops the
-  `mapping` profile, and restarts localization/navigation; re-seed AMCL with
-  **Set pose** afterwards.
+  `mapping` profile, marks the saved map active, and restarts
+  localization/navigation on it; re-seed AMCL with **Set pose** afterwards.
 - Live mapping is available at `GET /api/v1/map/live.png` (agent renders the
   current OccupancyGrid). The UI shows it during `mode=mapping`; RViz is optional.
 - Mode inference prioritizes the nav2 lifecycle state over `/map` publisher
@@ -190,6 +207,8 @@ Laptop RViz: `export ROS_DOMAIN_ID=0 ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`.
 - Tune MPPI speeds / velocity_smoother limits; costmaps use robot_radius
   0.15 (30 cm diameter) and inflation 0.30 (center approaches ~0.30 m from
   walls; 0.8 m gaps are comfortable).
+- Add map-select and exploration (`/exploration/start|stop`) controls to the
+  navui GUI (API already exists).
 - Add `twist_mux` to arbitrate teleop vs nav2.
 - Validate path-facing on longer real trajectories; increase `vy_max` only if
   tight-space strafing needs it.
