@@ -3,13 +3,14 @@ FROM ros:jazzy-ros-base
 ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ros-jazzy-rtabmap-ros \
-      ros-jazzy-imu-tools \
+      ros-jazzy-rtabmap-odom \
+      ros-jazzy-rtabmap-slam \
+      ros-jazzy-navigation2 \
+      ros-jazzy-robot-localization \
+      ros-jazzy-tf2-geometry-msgs \
+      ros-jazzy-rosidl-default-generators \
+      ros-jazzy-rosidl-default-runtime \
       ros-jazzy-teleop-twist-keyboard \
-      python3-pip \
-      python3-serial \
-      python3-smbus \
-      python3-smbus2 \
       python3-colcon-common-extensions \
       python3-rosdep \
       build-essential \
@@ -19,11 +20,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /ws
+# src/ contains the Lite3 workspace packages:
+#   transfer / transfer_interfaces  (UDP <-> ROS bridge, compiled)
+#   sllidar_ros2                    (RPLIDAR driver, submodule)
+#   lite3_nodes                     (heartbeat + nav-mode bring-up)
+#   navbot_docker_bringup           (launch + config)
+#   navbot_goal_bridge              (/goal_pose -> NavigateToPose)
 COPY src ./src
-COPY third_party ./third_party
-
-# Yahboom IMU vendor library (pure python). Not a ROS package, so kept out of src/.
-RUN python3 -m pip install --break-system-packages --no-cache-dir ./third_party/YbImuLib
 
 RUN . /opt/ros/jazzy/setup.sh && \
     colcon build --base-paths src --event-handlers console_direct+ && \

@@ -2,7 +2,7 @@
 
 Only the Python standard library is used for rendering (zlib/struct), so the
 agent image does not need Pillow. YAML parsing uses PyYAML, which is already
-present in the navbot:jazzy image.
+present in the lite3:jazzy image.
 """
 
 from __future__ import annotations

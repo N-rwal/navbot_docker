@@ -1,4 +1,4 @@
-name: navbot
+name: lite3
 
 # ROS 2 / DDS environment shared by every service (including the HTTP agent).
 x-ros-env: &ros-env
@@ -10,42 +10,47 @@ x-ros-env: &ros-env
 
 # Shared settings for every ROS 2 service.
 # - Host networking so DDS discovery works between containers and the laptop.
+#   It is also required for the UDP link to the Lite3 motion host.
 # - ipc: host + large shared memory for Fast DDS.
 x-ros: &ros
-  image: navbot:jazzy
+  image: lite3:jazzy
   network_mode: host
   ipc: host
   # Bring the stack back up automatically on boot / daemon restart. The
   # `navbot.service` systemd unit (see scripts/navbot.service) also runs
-  # `docker compose --profile nav up -d` at boot and waits for the serial devices.
+  # `docker compose --profile nav up -d` at boot and waits for the lidar.
   restart: unless-stopped
   environment: *ros-env
 
 # Config/launch are bind-mounted over the installed copies so edits apply with
 # `docker compose restart <service>` instead of a full image rebuild.
 services:
-  # Hardware I/O: lidar, IMU (+Madgwick), motor driver, base->laser TF.
+  # Hardware I/O: UDP bridge to the motion host (transfer), RPLIDAR S3 /scan,
+  # base->laser TF, link heartbeat, and nav-mode/stand-up bring-up.
   bringup:
     <<: *ros
     build:
       context: .
       dockerfile: docker/Dockerfile
     container_name: navbot-bringup
-    # Serial devices (lidar ttyUSB, IMU ttyUSB, STM32 ttyACM) and the host
-    # udev symlinks (/dev/mylidar, /dev/myimu). Privileged is the pragmatic
-    # choice so the symlinks are visible; tighten with explicit `devices:`
-    # once the device set is stable.
+    # The lidar is a USB serial device; privileged + /dev keep the host udev
+    # symlink (/dev/mylidar) visible. Host networking is required for UDP.
     privileged: true
     volumes:
       - /dev:/dev
+      - ./src/lite3_nodes/lite3_nodes:/ws/install/lite3_nodes/lib/python3.12/site-packages/lite3_nodes:ro
       - ./src/navbot_docker_bringup/config:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/config:ro
       - ./src/navbot_docker_bringup/launch:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/launch:ro
-    command: ros2 launch navbot_docker_bringup bringup.launch.py
+    command: >-
+      ros2 launch navbot_docker_bringup bringup.launch.py
+      lidar_port:=${LITE3_LIDAR_PORT:-/dev/ttyUSB0}
+      motion_ip:=${LITE3_MOTION_IP:-192.168.1.120}
+      enable_nav_mode:=${LITE3_NAV_MODE:-true}
 
-  # Lidar ICP odometry + EKF (odom->base_link). `slam:=false` keeps RTAB-Map
-  # off so the navigation service can use the saved static map + AMCL; set
-  # `slam:=true` to run RTAB-Map (map->odom, /map) instead.
-  # `use_ekf:=false` runs lidar-only (ICP owns odom->base_link, no IMU fusion).
+  # Lidar ICP odometry + EKF (odom->base_link) + map backend.
+  # `slam:=false` runs map_server + AMCL static localization; `slam:=true`
+  # runs RTAB-Map (map->odom, /map). nav2 core (navigation) stays up for both.
+  # `use_ekf:=true` fuses ICP odom + the Lite3 body IMU (/imu/data).
   localization:
     <<: *ros
     container_name: navbot-localization
@@ -53,16 +58,9 @@ services:
       - ./data/localization:/root/.ros
       - ./src/navbot_docker_bringup/config:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/config:ro
       - ./src/navbot_docker_bringup/launch:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/launch:ro
-    # slam:=false runs the static backend (map_server + AMCL) here; slam:=true
-    # runs RTAB-Map. The navigation container (nav2 core) stays up across both.
-    command: ros2 launch navbot_docker_bringup localization.launch.py slam:=${NAVBOT_SLAM:-false} use_ekf:=${NAVBOT_USE_EKF:-false} map_yaml:=${NAVBOT_MAP_YAML:-/root/.ros/active_map.yaml}
+    command: ros2 launch navbot_docker_bringup localization.launch.py slam:=${NAVBOT_SLAM:-false} use_ekf:=${NAVBOT_USE_EKF:-true} map_yaml:=${NAVBOT_MAP_YAML:-/root/.ros/active_map.yaml}
 
-  # Manual mapping session (RTAB-Map SLAM + ICP, no AMCL/map_server):
-  #   docker compose stop localization navigation
-  #   docker compose --profile mapping up -d mapping
-  #   ... drive with teleop, save with map_saver_cli ...
-  #   docker compose stop mapping
-  #   docker compose --profile nav up -d localization navigation
+  # Manual mapping session (RTAB-Map SLAM + ICP, no AMCL/map_server).
   # No restart policy: it must never come back automatically next to AMCL.
   mapping:
     <<: *ros
@@ -74,12 +72,10 @@ services:
       - ./src/navbot_docker_bringup/config:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/config:ro
       - ./src/navbot_docker_bringup/launch:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/launch:ro
     # NAVBOT_MAP_DB is set by the host navbot-moded helper (per-map DB).
-    command: ros2 launch navbot_docker_bringup localization.launch.py slam:=true use_ekf:=false database_path:=${NAVBOT_MAP_DB:-/root/.ros/navbot_rtabmap.db}
+    command: ros2 launch navbot_docker_bringup localization.launch.py slam:=true use_ekf:=true database_path:=${NAVBOT_MAP_DB:-/root/.ros/navbot_rtabmap.db}
 
-  # nav2 planner/controller/BT. Static-map mode by default (map_server loads
-  # data/localization/navbot_map.yaml + AMCL). Started at boot by navbot.service
-  # (`--profile nav`); start manually with:
-  #   docker compose --profile nav up -d navigation
+  # nav2 planner/controller/BT. Always static_map:=false so it consumes /map +
+  # map->odom from whatever the localization container provides.
   navigation:
     <<: *ros
     container_name: navbot-navigation
@@ -88,21 +84,16 @@ services:
       - ./data/localization:/root/.ros:ro
       - ./src/navbot_docker_bringup/config:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/config:ro
       - ./src/navbot_docker_bringup/launch:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/launch:ro
-    # nav2 core only: always static_map:=false so it consumes /map + map->odom
-    # from whatever the localization container provides (map_server+AMCL, or
-    # RTAB-Map). It is created once and not recreated on mode switches.
     command: ros2 launch navbot_docker_bringup navigation.launch.py static_map:=${NAVBOT_STATIC_MAP:-false} map_yaml:=${NAVBOT_MAP_YAML:-/root/.ros/active_map.yaml}
 
   # HTTP/JSON agent: pose/status, maps + live map, goals, mapping control.
-  # Kept in the `nav` profile so navbot.service starts it at boot. It has no
-  # docker.sock; mapping transitions go through the host navbot-moded helper.
-  # Build it after navbot:jazzy exists:  docker compose build agent
+  # Build it after lite3:jazzy exists:  docker compose build agent
   agent:
     <<: *ros
     build:
       context: .
       dockerfile: docker/Dockerfile.agent
-    image: navbot-agent:jazzy
+    image: lite3-agent:jazzy
     container_name: navbot-agent
     profiles: ["nav"]
     volumes:

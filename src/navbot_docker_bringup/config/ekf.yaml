@@ -1,6 +1,11 @@
-# robot_localization EKF: fuses lidar ICP odometry with the Madgwick-filtered
-# IMU (yaw + yaw rate) and owns the odom->base_link transform.
-# Frames: map (AMCL or RTAB-Map) -> odom (this node) -> base_link -> laser/imu_link.
+# robot_localization EKF: fuses lidar ICP odometry with the Lite3 body IMU
+# (yaw + yaw rate) and owns the odom->base_link transform.
+# Frames: map (AMCL or RTAB-Map) -> odom (this node) -> base_link -> laser.
+#
+# NOTE: the Lite3 motion host also streams leg odometry (transfer -> /leg_odom2,
+# nav_msgs/Odometry with pose + body velocities). It currently has no
+# covariance, so we keep the lidar ICP odometry until that is patched; then
+# swap odom0 to /leg_odom2 and drop rtabmap_odom/icp_odometry.
 ekf_filter_node:
   ros__parameters:
     frequency: 30.0
@@ -29,9 +34,9 @@ ekf_filter_node:
     odom0_relative: false
     odom0_queue_size: 10
 
-    # Yahboom IMU through imu_filter_madgwick (ENU, magnetometer on).
-    # Fuse yaw (relative to the EKF start) and yaw rate; this smooths heading
-    # between 10 Hz lidar scans without jumping to magnetic north.
+    # Lite3 body IMU from the motion host (transfer, frame base_link,
+    # coincident with base_link). Fuse yaw (relative to the EKF start) and yaw
+    # rate; this smooths heading between 10 Hz lidar scans.
     imu0: /imu/data
     imu0_config: [
         false, false, false,
