@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import logging
 import math
+import os
 import queue
 import threading
 import time
@@ -34,6 +35,11 @@ from std_srvs.srv import Trigger
 from tf2_msgs.msg import TFMessage
 
 logger = logging.getLogger(__name__)
+
+# navbot-moded writes this while a mapping session runs (nav2 keeps running now,
+# so the lifecycle state alone can no longer distinguish mapping from nav).
+_SESSION_FILE = os.environ.get(
+    "NAVBOT_SESSION_FILE", "/data/.navbot-session.json")
 
 
 def _stamp(stamp) -> float:
@@ -118,6 +124,10 @@ class _AgentNode(Node):
                         reliability=ReliabilityPolicy.BEST_EFFORT))
             except Exception:
                 logger.exception("TF subscription unavailable; continuing without it")
+
+    def map_server_ready(self) -> bool:
+        """True when the nav2 map_server load service is available (static)."""
+        return self._load_map_client.service_is_ready()
 
     def _poll_publishers(self) -> None:
         try:
@@ -585,6 +595,11 @@ class RobotState:
             if "updated_at" not in changes:
                 self._goal["updated_at"] = time.monotonic()
 
+    def map_server_ready(self) -> bool:
+        """True when the nav2 map_server load service is available (static)."""
+        node = self._node
+        return bool(node is not None and node.map_server_ready())
+
     def request_map_load(self, name: str, url: str) -> None:
         with self._lock:
             self._map_load.update({
@@ -702,6 +717,14 @@ class RobotState:
             mode = "idle"
         else:
             mode = "unknown"
+        # nav2 now runs during mapping too, so use the helper's session marker
+        # to report mode=mapping (and gate goals) while a map is being built.
+        try:
+            mapping_session = os.path.exists(_SESSION_FILE)
+        except OSError:
+            mapping_session = False
+        if mapping_session:
+            mode = "mapping"
 
         localized = (
             mode in ("navigation", "mapping")
