@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import logging
 import math
+import os
 import queue
 import threading
 import time
@@ -34,6 +35,11 @@ from std_srvs.srv import Trigger
 from tf2_msgs.msg import TFMessage
 
 logger = logging.getLogger(__name__)
+
+# navbot-moded writes this while a mapping session runs (nav2 keeps running now,
+# so the lifecycle state alone can no longer distinguish mapping from nav).
+_SESSION_FILE = os.environ.get(
+    "NAVBOT_SESSION_FILE", "/data/.navbot-session.json")
 
 
 def _stamp(stamp) -> float:
@@ -711,6 +717,14 @@ class RobotState:
             mode = "idle"
         else:
             mode = "unknown"
+        # nav2 now runs during mapping too, so use the helper's session marker
+        # to report mode=mapping (and gate goals) while a map is being built.
+        try:
+            mapping_session = os.path.exists(_SESSION_FILE)
+        except OSError:
+            mapping_session = False
+        if mapping_session:
+            mode = "mapping"
 
         localized = (
             mode in ("navigation", "mapping")

@@ -81,20 +81,19 @@ returns g; the driver converts).
 
 ## 8. nav2 stays down (`mode: unknown`, `nav2_active: null`)
 
-Usually `map_server` cannot load the boot map. In
-`docker compose logs navigation` look for
+Usually the static backend can't load the boot map. `map_server` now runs in the
+`localization` container; in `docker compose logs localization` look for
 `Failed to load map yaml file: /root/.ros/active_map.yaml` (or a missing map).
 
 - `active_map.yaml` is a pointer the host helper writes; if no map was ever
   selected it may be missing. Select one:
   ```bash
   curl -s -XPOST -d '{"name":"maps/<name>"}' http://127.0.0.1:8091/maps/select
-  # or: POST /api/v1/maps/maps/<name>/load   (works even when nav2 is down)
+  # or: POST /api/v1/maps/maps/<name>/load
   ```
-- On a fresh boot with **no** map, `navbot-moded` starts **exploration**
-  (RTAB-Map + nav2) instead. Selecting a map from exploration restarts nav2
-  (~40-60 s on the Pi/eMMC); switching maps while already static is a hot load
-  (seconds) and does not restart nav2.
+- nav2 core runs continuously; mode/map switches only recreate the light
+  `localization` backend (seconds), not nav2. On a fresh boot with **no** map,
+  `navbot-moded` starts **exploration** (RTAB-Map) instead.
 
 ## 9. `map mode helper unavailable (connection refused)`
 

@@ -25,7 +25,9 @@ PROJECT = Path(os.environ.get(
     "NAVBOT_PROJECT_DIR", "/home/vrtb/navbot_docker")).resolve()
 DATA = PROJECT / "data" / "localization"
 MAPS = DATA / "maps"
-SESSION_FILE = Path("/tmp/navbot-moded-session.json")
+# In the data dir (mounted read-only into the agent at /data) so the agent can
+# surface mode=mapping while nav2 keeps running. Dot-prefixed: not a map.
+SESSION_FILE = DATA / ".navbot-session.json"
 ACTIVE_MAP_FILE = DATA / "active_map"
 ACTIVE_MAP_PTR = DATA / "active_map.yaml"
 HOST = os.environ.get("NAVBOT_MODED_HOST", "127.0.0.1")
@@ -81,20 +83,23 @@ def container_running(name: str) -> bool:
         return False
 
 
-def navigation_is_slam() -> bool:
-    """True when the running navigation container is in exploration (SLAM).
-
-    map_yaml/static_map are baked into the container command at creation, so
-    the command is the authoritative mode signal.
-    """
+def container_cmd_contains(name: str, needle: str) -> bool:
     try:
         result = subprocess.run(
-            ["docker", "inspect", "-f", "{{json .Config.Cmd}}",
-             "navbot-navigation"],
+            ["docker", "inspect", "-f", "{{json .Config.Cmd}}", name],
             capture_output=True, text=True, timeout=10)
-        return "static_map:=false" in result.stdout
+        return needle in result.stdout
     except Exception:
         return False
+
+
+def localization_is_slam() -> bool:
+    """True when the localization container runs the RTAB-Map backend.
+
+    slam is baked into the container command at creation, so the command is the
+    authoritative backend signal (nav2 core always runs static_map:=false).
+    """
+    return container_cmd_contains("navbot-localization", "slam:=true")
 
 
 def paths_for(name: str) -> tuple[Path, Path, str, str, str]:
@@ -177,13 +182,17 @@ def persist_map(name: str) -> dict:
 
 
 def start_navigation() -> None:
-    """(Re)create localization + navigation static, always on active_map.yaml."""
+    """Static backend: map_server+AMCL in localization; nav2 core untouched.
+
+    nav2 always runs static_map:=false, so only the localization container is
+    recreated here (fast); the navigation container keeps running.
+    """
     run(COMPOSE + ["--profile", "nav", "up", "-d",
                    "bringup", "localization", "navigation"],
         timeout=180,
         env={
             "NAVBOT_SLAM": "false",
-            "NAVBOT_STATIC_MAP": "true",
+            "NAVBOT_STATIC_MAP": "false",
             "NAVBOT_MAP_YAML": "/root/.ros/active_map.yaml",
         })
 
@@ -195,8 +204,15 @@ def select_map(name: str) -> dict:
         raise Conflict("stop the mapping session before switching maps")
     if not host_map_yaml(name).is_file():
         raise Conflict(f"map not found: {name}")
+    was_static = (container_running("navbot-localization")
+                  and not localization_is_slam())
     write_active_map(name)
     write_pointer_map(name)
+    if was_static and container_running("navbot-navigation"):
+        # Reload map_server+AMCL on the new pointer; nav2 keeps running.
+        run(COMPOSE + ["restart", "localization"], timeout=120)
+        return {"ok": True, "active": name,
+                "map_url": "/root/.ros/active_map.yaml"}
     start_navigation()
     return {"ok": True, "active": name,
             "map_url": "/root/.ros/active_map.yaml"}
@@ -274,7 +290,11 @@ def start_mapping(name: str, expand: bool) -> dict:
 
     if not container_running("navbot-bringup"):
         run(COMPOSE + ["up", "-d", "bringup"], timeout=120)
-    run(COMPOSE + ["stop", "localization", "navigation"], timeout=120)
+    # Keep nav2 running through the mapping session; only swap odometry/map
+    # source (stop localization, start the mapping container).
+    run(COMPOSE + ["--profile", "nav", "up", "-d", "navigation"],
+        timeout=150, env={"NAVBOT_STATIC_MAP": "false"})
+    run(COMPOSE + ["stop", "localization"], timeout=120)
     try:
         run(
             COMPOSE + ["--profile", "mapping", "up", "-d", "mapping"],
@@ -282,12 +302,11 @@ def start_mapping(name: str, expand: bool) -> dict:
             env={"NAVBOT_MAP_DB": c_db},
         )
     except Exception:
-        LOG.exception("mapping start failed; restoring navigation")
+        LOG.exception("mapping start failed; restoring localization")
         try:
-            run(COMPOSE + ["--profile", "nav", "up", "-d",
-                           "bringup", "localization", "navigation"], timeout=150)
+            start_navigation()
         except Exception:
-            LOG.exception("navigation restore failed")
+            LOG.exception("localization restore failed")
         raise
 
     session = {
@@ -401,6 +420,7 @@ def status() -> dict:
         "ok": True,
         "session": session,
         "active_map": read_active_map(),
+        "localization_slam": localization_is_slam(),
         "containers": {
             "bringup": container_running("navbot-bringup"),
             "localization": container_running("navbot-localization"),
@@ -492,6 +512,8 @@ def boot_reconcile() -> None:
         return
     if container_running("navbot-mapping"):
         return
+    if read_session():
+        write_session(None)  # stale (no mapping container): not a real session
     active = read_active_map()
     if active is None and (DATA / "navbot_map.yaml").is_file():
         active = "navbot_map"
@@ -499,11 +521,12 @@ def boot_reconcile() -> None:
     try:
         if active and host_map_yaml(active).is_file():
             write_pointer_map(active)
-            if (container_running("navbot-navigation")
-                    and not navigation_is_slam()):
-                LOG.info("boot: static navigation already up on %s", active)
+            if (container_running("navbot-localization")
+                    and not localization_is_slam()
+                    and container_running("navbot-navigation")):
+                LOG.info("boot: static backend already up on %s", active)
                 return
-            LOG.info("boot: starting static navigation on %s", active)
+            LOG.info("boot: starting static backend on %s", active)
             start_navigation()
         else:
             LOG.info("boot: no saved map, starting exploration")
