@@ -7,12 +7,12 @@ Wants=network-online.target time-sync.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-User=orangepi
-Group=orangepi
+User=radxa
+Group=radxa
 SupplementaryGroups=docker
-WorkingDirectory=/home/orangepi/drone_docker
+WorkingDirectory=/home/radxa/drone_docker
 ExecStartPre=/bin/bash -c 'for i in $(seq 1 60); do [ "$(/usr/bin/timedatectl show -p NTPSynchronized --value)" = "yes" ] && exit 0; sleep 1; done; echo "drone: clock not NTP-synchronized, starting anyway" >&2'
-ExecStartPre=/bin/bash -c 'for i in $(seq 1 30); do [ -e /dev/mylidar ] && [ -e /dev/ttyS5 ] && exit 0; sleep 1; done; echo "drone: serial devices not all present, starting anyway" >&2'
+ExecStartPre=/bin/bash -c 'for i in $(seq 1 30); do [ -e /dev/mylidar ] && [ -e /dev/ttyAS2 ] && exit 0; sleep 1; done; echo "drone: serial devices not all present, starting anyway" >&2'
 ExecStart=/usr/bin/docker compose --profile nav up -d --remove-orphans
 ExecStop=/usr/bin/docker compose --profile nav down
 TimeoutStartSec=180

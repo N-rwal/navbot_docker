@@ -14,13 +14,13 @@ setup(
     zip_safe=True,
     maintainer='N-rwal',
     maintainer_email='n-rwal@users.noreply.github.com',
-    description='MAVROS bridge nodes for the drone',
+    description='DDS bridges for the ArduPilot drone (velocity, IMU, external nav)',
     license='MIT',
     tests_require=['pytest'],
     entry_points={
         'console_scripts': [
-            'mavros_bridge = drone_bridge.mavros_bridge:main',
-            'stream_rates = drone_bridge.stream_rates:main',
+            'dds_bridge = drone_bridge.dds_bridge:main',
+            'imu_bridge = drone_bridge.imu_bridge:main',
             'vision_bridge = drone_bridge.vision_bridge:main',
         ],
     },

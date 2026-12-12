@@ -5,12 +5,12 @@ After=docker.service
 
 [Service]
 Type=simple
-User=orangepi
-Group=orangepi
+User=radxa
+Group=radxa
 SupplementaryGroups=docker
-WorkingDirectory=/home/orangepi/drone_docker
-Environment=NAVBOT_PROJECT_DIR=/home/orangepi/drone_docker
-ExecStart=/usr/bin/python3 /home/orangepi/drone_docker/scripts/navbot-moded.py
+WorkingDirectory=/home/radxa/drone_docker
+Environment=NAVBOT_PROJECT_DIR=/home/radxa/drone_docker
+ExecStart=/usr/bin/python3 /home/radxa/drone_docker/scripts/navbot-moded.py
 Restart=on-failure
 RestartSec=2
 

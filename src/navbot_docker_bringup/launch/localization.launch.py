@@ -62,21 +62,30 @@ def generate_launch_description():
         condition=IfCondition(use_ekf),
     )
 
-    # EKF fuses /odom_icp + the FC IMU -> odom->base_link and /odom.
+    # Convert the ArduPilot DDS IMU (FRD) to ROS FLU for the EKF.
+    imu_bridge = Node(
+        package='drone_bridge',
+        executable='imu_bridge',
+        name='imu_bridge',
+        output='screen',
+        parameters=[{
+            'imu_topic': '/ap/imu/experimental/data',
+            'output_topic': '/imu/data',
+        }],
+    )
+
+    # EKF fuses /odom_icp + the FC IMU yaw rate -> odom->base_link and /odom.
     ekf = Node(
         package='robot_localization',
         executable='ekf_node',
         name='ekf_filter_node',
         output='screen',
         parameters=[ekf_params],
-        remappings=[
-            ('odometry/filtered', '/odom'),
-            ('imu/data', '/mavros/imu/data'),
-        ],
+        remappings=[('odometry/filtered', '/odom')],
         condition=IfCondition(use_ekf),
     )
 
-    # Feed the local EKF pose to ArduPilot as external navigation.
+    # Feed the local EKF pose to ArduPilot as external navigation (/ap/tf).
     vision_bridge = Node(
         package='drone_bridge',
         executable='vision_bridge',
@@ -84,8 +93,10 @@ def generate_launch_description():
         output='screen',
         parameters=[{
             'odom_topic': '/odom',
-            'imu_topic': '/mavros/imu/data',
-            'pose_topic': '/mavros/vision_pose/pose',
+            'fc_pose_topic': '/ap/pose/filtered',
+            'tf_topic': '/ap/tf',
+            'parent_frame': 'odom',
+            'child_frame': 'base_link',
             'z_position': 0.0,
         }],
     )
@@ -172,6 +183,7 @@ def generate_launch_description():
                         'lidar ICP only)'),
         icp_direct,
         icp_for_ekf,
+        imu_bridge,
         ekf,
         vision_bridge,
         rtabmap,

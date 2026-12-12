@@ -1,90 +1,95 @@
 import time
 
 import rclpy
-from geometry_msgs.msg import Twist
-from mavros_msgs.msg import PositionTarget, State
+from ardupilot_msgs.msg import Status
+from geometry_msgs.msg import Twist, TwistStamped
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 
-GUIDED = 'GUIDED'
+# ArduPilot Copter GUIDED mode number.
+GUIDED = 4
 
 
 def clamp(value, limit):
     return max(-limit, min(limit, value))
 
 
-class MavrosBridge(Node):
+class DdsBridge(Node):
     def __init__(self):
-        super().__init__('mavros_bridge')
+        super().__init__('dds_bridge')
 
         self.declare_parameter('cmd_vel_topic', '/cmd_vel')
-        self.declare_parameter('setpoint_topic', '/mavros/setpoint_raw/local')
-        self.declare_parameter('state_topic', '/mavros/state')
+        self.declare_parameter('status_topic', '/ap/status')
+        self.declare_parameter('setpoint_topic', '/ap/cmd_vel')
         self.declare_parameter('rate', 20.0)
         self.declare_parameter('cmd_timeout', 0.5)
         self.declare_parameter('max_vx', 0.5)
         self.declare_parameter('max_vy', 0.5)
         self.declare_parameter('max_yaw_rate', 0.8)
         self.declare_parameter('require_guided', True)
+        self.declare_parameter('guided_mode', GUIDED)
 
         self.cmd_vel_topic = self.get_parameter('cmd_vel_topic').value
+        self.status_topic = self.get_parameter('status_topic').value
         self.setpoint_topic = self.get_parameter('setpoint_topic').value
-        self.state_topic = self.get_parameter('state_topic').value
         self.rate = float(self.get_parameter('rate').value)
         self.cmd_timeout = float(self.get_parameter('cmd_timeout').value)
         self.max_vx = float(self.get_parameter('max_vx').value)
         self.max_vy = float(self.get_parameter('max_vy').value)
         self.max_yaw_rate = float(self.get_parameter('max_yaw_rate').value)
         self.require_guided = bool(self.get_parameter('require_guided').value)
+        self.guided_mode = int(self.get_parameter('guided_mode').value)
 
-        self.type_mask = (
-            PositionTarget.IGNORE_PX
-            | PositionTarget.IGNORE_PY
-            | PositionTarget.IGNORE_PZ
-            | PositionTarget.IGNORE_AFX
-            | PositionTarget.IGNORE_AFY
-            | PositionTarget.IGNORE_AFZ
-            | PositionTarget.IGNORE_YAW
-        )
-
-        self.state = None
+        self.status = None
         self.cmd = None
         self.last_cmd = 0.0
         self.active = False
 
+        status_qos = QoSProfile(
+            depth=1,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+        cmd_qos = QoSProfile(
+            depth=5,
+            reliability=ReliabilityPolicy.BEST_EFFORT,
+            durability=DurabilityPolicy.VOLATILE,
+        )
+
         self.create_subscription(Twist, self.cmd_vel_topic, self.cmd_cb, 10)
-        self.create_subscription(State, self.state_topic, self.state_cb, 10)
-        self.publisher = self.create_publisher(PositionTarget, self.setpoint_topic, 10)
+        self.create_subscription(Status, self.status_topic, self.status_cb, status_qos)
+        self.publisher = self.create_publisher(TwistStamped, self.setpoint_topic, cmd_qos)
         self.timer = self.create_timer(1.0 / self.rate, self.timer_cb)
 
         self.get_logger().info(
-            'mavros_bridge: %s -> %s at %.0f Hz' % (
+            'dds_bridge: %s -> %s at %.0f Hz' % (
                 self.cmd_vel_topic, self.setpoint_topic, self.rate))
 
     def cmd_cb(self, msg):
         self.cmd = msg
         self.last_cmd = time.monotonic()
 
-    def state_cb(self, msg):
-        self.state = msg
+    def status_cb(self, msg):
+        self.status = msg
 
     def timer_cb(self):
-        if self.state is None:
+        if self.status is None:
             return
 
-        ready = self.state.connected and self.state.armed
+        ready = bool(self.status.armed)
         if self.require_guided:
-            ready = ready and self.state.mode == GUIDED
+            ready = ready and self.status.mode == self.guided_mode
 
         if not ready:
             if self.active:
                 self.get_logger().info(
                     'bridge inactive (armed=%s mode=%s)' % (
-                        self.state.armed, self.state.mode))
+                        self.status.armed, self.status.mode))
                 self.active = False
             return
 
         if not self.active:
-            self.get_logger().info('bridge active in GUIDED')
+            self.get_logger().info('bridge active (armed, GUIDED)')
             self.active = True
 
         now = time.monotonic()
@@ -93,25 +98,24 @@ class MavrosBridge(Node):
         vy = 0.0
         yaw_rate = 0.0
         if fresh:
+            # ROS body frame: x forward, y left, yaw CCW positive.
             vx = clamp(self.cmd.linear.x, self.max_vx)
-            vy = -clamp(self.cmd.linear.y, self.max_vy)
-            yaw_rate = -clamp(self.cmd.angular.z, self.max_yaw_rate)
+            vy = clamp(self.cmd.linear.y, self.max_vy)
+            yaw_rate = clamp(self.cmd.angular.z, self.max_yaw_rate)
 
-        sp = PositionTarget()
+        sp = TwistStamped()
         sp.header.stamp = self.get_clock().now().to_msg()
         sp.header.frame_id = 'base_link'
-        sp.coordinate_frame = PositionTarget.FRAME_BODY_OFFSET_NED
-        sp.type_mask = self.type_mask
-        sp.velocity.x = vx
-        sp.velocity.y = vy
-        sp.velocity.z = 0.0
-        sp.yaw_rate = yaw_rate
+        sp.twist.linear.x = vx
+        sp.twist.linear.y = vy
+        sp.twist.linear.z = 0.0
+        sp.twist.angular.z = yaw_rate
         self.publisher.publish(sp)
 
 
 def main(args=None):
     rclpy.init(args=args)
-    node = MavrosBridge()
+    node = DdsBridge()
     try:
         rclpy.spin(node)
     finally:
