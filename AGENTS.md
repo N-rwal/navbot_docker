@@ -1,56 +1,67 @@
 # AGENTS.md
 
-Operational notes for agent sessions working on **this** repo — the LiDAR/MAVROS
-drone stack (fork of `navbot_docker`). Keep secrets out (repo is public).
+Operational notes for agent sessions working on **this** repo — the
+LiDAR/ArduPilot DDS drone stack (fork of `navbot_docker`). Keep secrets out
+(repo is public).
 
 ## Host / repo
 
-- Drone companion: **Orange Pi Zero 2W**, Ubuntu 24.04 aarch64, host
-  `orangepi@10.8.0.66` (sudo password `orangepi`; pipe it:
-  `echo orangepi | sudo -S …`).
-- FC: **SpeedyBee F405 Mini**, ArduPilot Copter 4.7.3. Dev USB is
-  `/dev/ardupilot`; drone link is FC **UART3 ↔ OPI UART5 `/dev/ttyS5`**
-  (115200, `SERIAL3_PROTOCOL=2`).
-- Repo on the OPI: `~/drone_docker`; branch **`drone`**; upstream
+- Flight computer: **Radxa Cubie A7S**, Debian 11 (vendor 5.15), host
+  `radxa@radxa-cubie-a7s.home.arpa` (sudo password `radxa`; pipe it:
+  `echo radxa | sudo -S …`).
+- FC: **Dake FPV H743 Pro**, ArduPilot Copter 4.7.3 with AP_DDS. Dev USB is
+  `/dev/ttyACM0` on the dev PC; the DDS link is **FC SERIAL6 ↔ Radxa UART2
+  `/dev/ttyAS2`** at **1.5 Mbaud** (`SERIAL6_PROTOCOL=45`,
+  `SERIAL6_BAUD=1500`).
+- Repo: `/home/radxa/drone_docker` on the A7S; branch **`drone`**; upstream
   `git@github.com:N-rwal/navbot_docker.git`. Dev copy on the x86 is
-  `~/drone_docker`, same branch. `main` = upstream navbot (do not touch).
+  `~/drone_docker`, same branch. Base navbot is a separate
+  `/home/radxa/navbot_docker` checkout (`feature/nav2-always-on`) — do not mix.
+  The A7S has no GitHub write credential; push from the x86 or add a token.
 - **LiDAR driver is a submodule**: `src/ld06` → `N-rwal/ld06` (public HTTPS).
   Clone with `--recurse-submodules`; existing checkout:
   `git submodule update --init --recursive`. It is **compiled into the image**,
   so bumping the pointer needs `docker compose build`. Edit it in the
   submodule, not in the superproject.
-- Images: `drone:jazzy` (compose), `drone-agent:jazzy` (agent).
+- Images: `drone:jazzy` (compose), `drone-micro-ros:jazzy` (FC DDS agent),
+  `drone-agent:jazzy` (agent).
 
 ## Stack shape
 
-- `compose.yaml` has `name: drone`. Services: `bringup`, `localization`
-  (always); `navigation`, `agent` (profile `nav`); `mapping` (profile
-  `mapping`). Container names still `navbot-*`.
-- `bringup`: `ldlidar` (`/scan`, 230400, `/dev/mylidar`), MAVROS `apm.launch`
-  (`fcu_url=/dev/ttyS5:115200`), static `base_link→laser`, `mavros_bridge`,
-  `stream_rates`.
+- `compose.yaml` has `name: drone`. Services: `micro-ros`, `bringup`,
+  `localization` (always); `navigation`, `agent` (profile `nav`); `mapping`
+  (profile `mapping`). Container names still `navbot-*`.
+- `micro-ros`: `drone-micro-ros:jazzy` (micro-ROS agent + `ardupilot_msgs`)
+  on `/dev/ttyAS2` @ 1.5 Mbaud.
+- `bringup`: `ldlidar` (`/scan`, 230400, `/dev/mylidar`), static
+  `base_link→laser`, `dds_bridge` (`/cmd_vel` → `/ap/cmd_vel`).
 - `localization`: ICP (`/odom_icp`) → EKF (`/odom`, `odom→base_link`,
-  `use_ekf:=true`, IMU remapped to `/mavros/imu/data`); `vision_bridge` →
-  `/mavros/vision_pose/pose` (frame `map`, z forced 0) = FC external nav.
-  `slam:=true` adds RTAB-Map (`map→odom`, `/map`).
+  `use_ekf:=true`, IMU from `imu_bridge` on `/imu/data`); `vision_bridge` →
+  `/ap/tf` (`odom→base_link`, z forced 0) = FC external nav. `slam:=true` adds
+  RTAB-Map (`map→odom`, `/map`).
 - `navigation`: `map_server` + AMCL (static) or RTAB-Map map; nav2
   controller/planner/behaviors/BT/velocity_smoother; `goal_pose_bridge`.
   Chain: controller → `cmd_vel_nav` → velocity_smoother → `/cmd_vel` →
-  `mavros_bridge` → `/mavros/setpoint_raw/local`.
-- `/cmd_vel` is a **body-velocity** command: `linear.x` forward, `linear.y`
-  left, `angular.z` yaw-rate; `linear.z` ignored (FC holds altitude). Only
-  published while **armed + GUIDED**, 20 Hz, 0.5 s watchdog.
+  `dds_bridge` → `/ap/cmd_vel`.
+- `/cmd_vel` → `dds_bridge` → `/ap/cmd_vel` is a **body-velocity** command:
+  `linear.x` forward, `linear.y` left, `angular.z` yaw-rate; `linear.z`
+  ignored (FC holds altitude). Only published while **armed + GUIDED**, 20 Hz,
+  0.5 s watchdog.
 - `drone_bridge` source and bringup `config/`+`launch/` are bind-mounted over
-  `/ws/install/...` (restart to apply). `ld06` is NOT bind-mounted (rebuild).
+  `/ws/install/...` (restart to apply). `ld06` is NOT bind-mounted (rebuild);
+  the micro-ROS agent is an image (`docker compose build micro-ros`).
 - TF: `map→odom→base_link→laser`; `map→odom` from AMCL or RTAB-Map;
   `odom→base_link` from the EKF.
 
 ## Deployment (current)
 
-- On the OPI: `navbot-agent` running (`drone-agent:jazzy`) on `:8080`; host
-  helper `navbot-moded.service` installed/enabled on `127.0.0.1:8091`.
-- UI: LXC 120 `navui` (`10.8.0.67` on trypticon), nginx static UI + `/api/`
-  proxy → `http://10.8.0.66:8080`.
+- A7S drone stack: `drone-micro-ros` running; `bringup`/`localization` are
+  started manually (`docker compose up -d ...`). The `scripts/navbot*.service`
+  units are updated for `radxa` but not installed.
+- Base navbot: separate `/home/radxa/navbot_docker` stack — stopped/disabled
+  (its `navbot-moded.service` is disabled). Do not run both stacks together.
+- The UI/LXC 120 `navui` (`10.8.0.67`) and `10.8.0.66` notes below are the
+  **base navbot** deployment, not this drone checkout.
 - Maps: saved to `data/localization/maps/<name>`; on **Stop & save**
   `navbot-moded` promotes it to `data/localization/navbot_map.{yaml,pgm}`
   (the default `navigation.launch.py` map) and restarts static nav.
@@ -65,31 +76,38 @@ drone stack (fork of `navbot_docker`). Keep secrets out (repo is public).
 ## FC / safety (bench)
 
 - External nav: `VISO_TYPE=1`, `EK3_SRC1_POSXY=6`, `EK3_SRC1_YAW=6`,
-  `EK3_SRC1_POSZ=1` (baro). Healthy if `/mavros/local_position/pose` tracks
-  `/odom`. `VisOdom: not healthy` = no fresh `VISION_POSITION_ESTIMATE`.
-- `ARMING_SKIPCHK=-1` is bench-only; the VISION check is **bit 18**
-  (`65535` is only bits 0–15). Reset it and set `FS_THR_ENABLE=2` before flight.
+  `EK3_SRC1_POSZ=1` (baro). Healthy if `/ap/pose/filtered` and `/ap/tf` are
+  fresh. `VisOdom: not healthy` = no fresh `/ap/tf`.
+- `ARMING_SKIPCHK` is a **skip** bitmask (not `-1`): all-checks = `2097150`;
+  VISION = bit 18 (`262144`). `RC5_OPTION=165` is the motor e-stop; with no RC
+  it latches low and blocks ROS arming — set it 0 for bench or hold ch5 high.
+  Reset `ARMING_SKIPCHK`/`RC5_OPTION` and set `FS_THR_ENABLE=2` before flight.
 - **Props off** for any motor/arming/motor-test work. A FC reboot can briefly
   twitch motors (ESC re-init); treat it like a power cycle.
-- RC: S.BUS on the `R2/SBUS` pad, PPM unsupported by this FC, currently not
-  decoded (`chancount=0`). RC is not required for MAVLink arming.
-- Altitude is baro for now; rangefinders (DTS6012M on SERIAL6, VL53L1X on I2C)
-  are not yet publishing. Use `EK3_SRC1_POSZ=2` once one is healthy.
+- GPS/compass (optional): BZ-251 on SERIAL1 (115200/u-blox) and I2C2
+  (`PB10/PB11`, QMC5883). Bench arming without a GPS fix needs the GPS check
+  skipped; without either, handle the e-stop/RC checks above.
+- RC: not connected; SERIAL5 is RCin on the Dake board (`chancount=0`). RC is
+  not required for DDS arming.
+- Altitude is baro for now; rangefinders are not yet publishing. Use
+  `EK3_SRC1_POSZ=2` once one is healthy.
 
 ## Common commands
 
 ```bash
 cd ~/drone_docker
-docker compose build                     # drone:jazzy
-docker compose up -d bringup localization
+docker compose build                     # drone:jazzy + drone-micro-ros:jazzy
+docker compose up -d micro-ros bringup localization
 docker compose --profile nav up -d       # + navigation + agent
 docker compose --profile mapping up -d mapping
 docker compose ps
+docker compose logs -f --tail=80 micro-ros
 docker compose logs -f --tail=80 bringup
 docker compose logs -f --tail=80 localization
 docker compose restart localization      # reload ekf.yaml / launch
 docker compose restart navigation        # reload nav2 YAML
 ./scripts/install_udev.sh                # /dev/mylidar (removes legacy ldlidar.rules)
+docker compose build micro-ros           # after Dockerfile/entrypoint changes
 docker compose build agent               # drone-agent:jazzy (after drone:jazzy)
 ```
 
@@ -98,9 +116,10 @@ docker compose build agent               # drone-agent:jazzy (after drone:jazzy)
 - udev: `scripts/udev/lidar.rules` → `/dev/mylidar` is authoritative. The
   submodule also ships `ldlidar.rules` (`/dev/ldlidar`) which is upstream and
   **not installed**; `install_udev.sh` removes any legacy copy.
-- Direct-UART option: enable `ph-uart2` (UART2, PH5/PH6 free) in
-  `/boot/orangepiEnv.txt` → `/dev/ttyS2`; then change the lidar port/symlink.
-  `ph-uart5` (PH2/PH3) is the FC link — do not disturb it.
+- FC link is `/dev/ttyAS2` (UART2) @ 1.5 Mbaud. The 24 MHz UART clock cannot
+  generate 921600; do not lower it without checking `sunxi_uart_ng` limits.
+- Direct-LiDAR UART is not used; the CP210x USB adapter (`/dev/mylidar`) is the
+  working path.
 - Static nav needs a saved map (`data/localization/navbot_map.yaml`); mapping
   profile saves it, then restart static nav. Do not run both map publishers.
 - Frame rates over Wi-Fi need `ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`.

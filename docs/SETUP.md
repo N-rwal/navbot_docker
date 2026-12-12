@@ -1,42 +1,47 @@
 # Drone setup (current, compact)
 
-Snapshot of the working LiDAR/MAVROS drone stack. Details: `README.md`,
-ops notes: `AGENTS.md`.
+Snapshot of the working LiDAR/ArduPilot DDS drone stack. Details:
+`README.md`, ops notes: `AGENTS.md`.
 
 ## Topology
 
-- **FC**: SpeedyBee F405 Mini, ArduPilot Copter 4.7.3. FC UART3 ↔ OPI UART5
-  `/dev/ttyS5` @115200 (`SERIAL3_PROTOCOL=2`).
-- **Companion**: Orange Pi Zero 2W, `orangepi@10.8.0.66`, Ubuntu 24.04 + Docker
-  (1.4 GiB RAM — tight).
+- **FC**: Dake FPV H743 Pro, ArduPilot Copter 4.7.3 with AP_DDS. FC SERIAL6 ↔
+  Radxa UART2 `/dev/ttyAS2` @ **1.5 Mbaud** (`SERIAL6_PROTOCOL=45`,
+  `SERIAL6_BAUD=1500`).
+- **Flight computer**: Radxa Cubie A7S, `radxa@radxa-cubie-a7s.home.arpa`,
+  Debian 11 + Docker; repo `/home/radxa/drone_docker` (base navbot is a
+  separate `/home/radxa/navbot_docker` checkout).
 - **LiDAR**: LD06/LD19, CP210x → `/dev/mylidar`, **230400** (driver is submodule
   `src/ld06` → `N-rwal/ld06`).
-- **UI**: LXC 120 `navui` (`10.8.0.67`, trypticon), nginx static UI + `/api/`
-  proxy → `http://10.8.0.66:8080`.
-- **Images**: `drone:jazzy`, `drone-agent:jazzy`.
+- **GPS/compass** (optional): BZ-251 on SERIAL1 (115200/u-blox) and I2C2
+  (`PB10/PB11`, QMC5883).
+- **UI**: base navbot only — LXC 120 `navui` (`10.8.0.67`), nginx static UI +
+  `/api/` proxy → `http://10.8.0.66:8080` (not the A7S drone stack).
+- **Images**: `drone:jazzy`, `drone-micro-ros:jazzy`, `drone-agent:jazzy`.
 
 ## Services (`compose.yaml`, project `drone`; containers `navbot-*`)
 
-- `bringup`: `ldlidar` (`/scan`), MAVROS `apm.launch`
-  (`fcu_url=/dev/ttyS5:115200`), `base_link→laser`, `mavros_bridge`,
-  `stream_rates`.
+- `micro-ros`: `drone-micro-ros:jazzy` (micro-ROS agent + `ardupilot_msgs`),
+  FC DDS on `/dev/ttyAS2` @ 1.5 Mbaud.
+- `bringup`: `ldlidar` (`/scan`), `base_link→laser`, `dds_bridge`
+  (`/cmd_vel` → `/ap/cmd_vel`).
 - `localization`: ICP (`/odom_icp`) → robot_localization EKF (`/odom`,
-  `odom→base_link`); `vision_bridge` → `/mavros/vision_pose/pose`
-  (VisOdom / external nav).
+  `odom→base_link`); `imu_bridge` (`/ap/imu/experimental/data` → `/imu/data`);
+  `vision_bridge` → `/ap/tf` (external nav).
 - `navigation` (profile `nav`): `map_server` + AMCL, nav2 (NavFn + MPPI),
   `velocity_smoother`, `goal_pose_bridge`.
-- `agent` (profile `nav`): FastAPI on `:8080` (`navbot-agent`). Host helper
-  `navbot-moded` on `127.0.0.1:8091` (systemd, **installed/enabled**).
+- `agent` (profile `nav`): FastAPI on `:8080` (`drone-agent:jazzy`). The
+  `navbot-moded` helper/UI notes are from the **base navbot** stack.
 - `mapping` (profile `mapping`): RTAB-Map SLAM.
 
 ## Control path
 
-`Nav2 → cmd_vel_nav → velocity_smoother → /cmd_vel → mavros_bridge →
-/mavros/setpoint_raw/local` (`FRAME_BODY_OFFSET_NED`, `vx/vy + yaw_rate`,
+`Nav2 → cmd_vel_nav → velocity_smoother → /cmd_vel → dds_bridge →
+/ap/cmd_vel` (`TwistStamped`, `frame_id=base_link`, `vx/vy + yaw_rate`,
 `vz=0`). FC in **GUIDED** holds altitude from baro. GUIDED requires a position
-estimate, provided by VisOdom: `vision_bridge` sends `/odom` (z=0) as
-`VISION_POSITION_ESTIMATE`; FC `EK3_SRC1_POSXY=6`. Check with
-`/mavros/local_position/pose` tracking `/odom`.
+estimate, provided by external nav: `vision_bridge` sends `/odom` (z=0) as
+`/ap/tf`; FC `EK3_SRC1_POSXY=6`, `EK3_SRC1_YAW=6`. Check with
+`/ap/pose/filtered` and `/ap/tf`.
 
 ## Maps and navigation
 
@@ -59,15 +64,16 @@ estimate, provided by VisOdom: `vision_bridge` sends `/odom` (z=0) as
 
 ## Known issues / next
 
-- **Resource pressure** (main risk): 1.4 GiB RAM, load can spike high with
-  ICP + nav2 (+ mapping); `planner_server` can miss lifecycle heartbeats and
-  nav2 drops. Restart `navigation`; tune ICP rate / MPPI batch / costmap rates
-  before long runs.
-- RC not decoded (S.BUS on `R2/SBUS`; PPM unsupported); unused for now.
-- Altitude = baro only; DTS6012M/VL53L1X rangefinders not publishing.
-- Direct-LiDAR UART2 attempt abandoned (TX-only + signal-integrity issue); USB
-  adapter in use.
-- Bench params still set: `ARMING_SKIPCHK=-1`, `FS_THR_ENABLE=0` — reset +
-  `FS_THR_ENABLE=2` before flight. Props off for bench.
-- Boot: containers use `restart: unless-stopped`; `navbot-moded.service`
-  installed/enabled; `navbot.service` not installed.
+- **Resource pressure** (legacy OPI 2W note; re-check on the A7S): load can
+  spike with ICP + nav2 (+ mapping); `planner_server` can miss lifecycle
+  heartbeats and nav2 drops. Restart `navigation`; tune ICP/nav2 rates before
+  long runs.
+- RC not connected (SERIAL5 RCin on the Dake board); unused for now.
+- Altitude = baro only; rangefinders not publishing.
+- Direct-LiDAR UART is not used; the CP210x USB adapter is the working path.
+- `ARMING_SKIPCHK` is a **skip** bitmask (not `-1`; all-checks `2097150`,
+  VISION bit 18 `262144`). `RC5_OPTION=165` is the motor e-stop; with no RC it
+  latches and blocks ROS arming — set it 0 for bench or hold ch5 high. Reset
+  `ARMING_SKIPCHK`/`RC5_OPTION`, set `FS_THR_ENABLE=2` before flight. Props off.
+- The A7S drone stack is manual; the base navbot is separate and disabled
+  (`navbot-moded.service` disabled). `scripts/navbot*.service` are not installed.
