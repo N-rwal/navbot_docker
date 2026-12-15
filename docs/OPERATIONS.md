@@ -119,6 +119,32 @@ docker exec navbot-navigation bash -lc \
 
 After a map change, set the initial pose (**Set pose** / `/initialpose`).
 
+## Missions
+
+Missions are bound to a saved map and stored under `data/localization/missions/`.
+They are managed in the **Missions** drawer of the UI (Select/Edit/Execute/Delete,
+click the map to add waypoints, left-drag a waypoint to move it, middle-drag it
+to rotate), or over the agent API. While a mission runs, Pause/Resume/Cancel and
+Loop are in the map window (the loop button toggles repeating from waypoint 1).
+
+```bash
+# read / create or replace (one or more {x,y,yaw} in the map frame)
+curl -s http://127.0.0.1:8080/api/v1/missions
+curl -s -XPUT -H 'Content-Type: application/json' \
+  -d '{"map":"maps/layer1","waypoints":[{"x":0.0,"y":0.0,"yaw":0.0},{"x":1.0,"y":0.5,"yaw":1.57}]}' \
+  http://127.0.0.1:8080/api/v1/missions/patrol
+curl -s -XPOST http://127.0.0.1:8080/api/v1/missions/patrol/execute
+curl -s -XPOST http://127.0.0.1:8080/api/v1/missions/patrol/pause
+curl -s -XPOST http://127.0.0.1:8080/api/v1/missions/patrol/resume
+curl -s -XPOST http://127.0.0.1:8080/api/v1/missions/patrol/loop
+curl -s -XPOST http://127.0.0.1:8080/api/v1/missions/patrol/cancel
+curl -s -XDELETE http://127.0.0.1:8080/api/v1/missions/patrol
+```
+
+Execution requires navigation mode, active nav2, a localized robot, the
+mission's map active, and no other goal/mission. Maps referenced by a mission
+cannot be deleted until the mission is removed.
+
 ## Initial pose / AMCL
 
 AMCL starts at map origin `(0,0,0)` (`set_initial_pose: true`). Restarting the

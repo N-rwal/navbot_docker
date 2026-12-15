@@ -25,6 +25,7 @@ PROJECT = Path(os.environ.get(
     "NAVBOT_PROJECT_DIR", "/home/vrtb/navbot_docker")).resolve()
 DATA = PROJECT / "data" / "localization"
 MAPS = DATA / "maps"
+MISSIONS = DATA / "missions"
 # In the data dir (mounted read-only into the agent at /data) so the agent can
 # surface mode=mapping while nav2 keeps running. Dot-prefixed: not a map.
 SESSION_FILE = DATA / ".navbot-session.json"
@@ -33,6 +34,8 @@ ACTIVE_MAP_PTR = DATA / "active_map.yaml"
 HOST = os.environ.get("NAVBOT_MODED_HOST", "127.0.0.1")
 PORT = int(os.environ.get("NAVBOT_MODED_PORT", "8091"))
 NAME_RE = re.compile(r"^(?:maps/)?[a-z0-9][a-z0-9_-]{0,39}$")
+MISSION_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
+MAX_WAYPOINTS = 200
 COMPOSE = ["docker", "compose"]
 LOCK = threading.Lock()
 
@@ -414,6 +417,78 @@ def delete_map(name: str) -> dict:
     }
 
 
+def validate_mission_name(name: str) -> str:
+    if not isinstance(name, str) or not MISSION_NAME_RE.match(name):
+        raise BadRequest(
+            "mission name must be lowercase letters, digits, '-' or '_' "
+            "(max 40)")
+    return name
+
+
+def validate_waypoints(waypoints) -> list[dict]:
+    if not isinstance(waypoints, list) or not waypoints:
+        raise BadRequest("mission needs at least one waypoint")
+    if len(waypoints) > MAX_WAYPOINTS:
+        raise BadRequest(f"mission is limited to {MAX_WAYPOINTS} waypoints")
+    clean = []
+    for index, item in enumerate(waypoints, start=1):
+        if not isinstance(item, dict):
+            raise BadRequest(f"waypoint {index} must be an object")
+        try:
+            x = float(item["x"])
+            y = float(item["y"])
+            yaw = float(item.get("yaw", 0.0))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise BadRequest(
+                f"waypoint {index} needs numeric x, y and yaw") from exc
+        if not all(math.isfinite(value) for value in (x, y, yaw)):
+            raise BadRequest(f"waypoint {index} values must be finite")
+        clean.append({
+            "x": x,
+            "y": y,
+            "yaw": math.atan2(math.sin(yaw), math.cos(yaw)),
+        })
+    return clean
+
+
+def save_mission(name: str, map_name: str, waypoints) -> dict:
+    validate_mission_name(name)
+    validate_name(map_name)
+    if not host_map_yaml(map_name).is_file():
+        raise Conflict(f"map not found: {map_name}")
+    clean = validate_waypoints(waypoints)
+    MISSIONS.mkdir(parents=True, exist_ok=True)
+    record = {
+        "name": name,
+        "map": map_name,
+        "waypoints": clean,
+        "updated": time.time(),
+    }
+    target = MISSIONS / f"{name}.json"
+    tmp = MISSIONS / f".{name}.json.tmp"
+    tmp.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, target)
+    LOG.info("saved mission %s (%d waypoints, map %s)",
+             name, len(clean), map_name)
+    return {
+        "ok": True,
+        "name": name,
+        "map": map_name,
+        "waypoint_count": len(clean),
+        "mtime": target.stat().st_mtime,
+    }
+
+
+def delete_mission(name: str) -> dict:
+    validate_mission_name(name)
+    target = MISSIONS / f"{name}.json"
+    if not target.is_file():
+        raise Conflict(f"mission not found: {name}")
+    target.unlink()
+    LOG.info("deleted mission %s", name)
+    return {"ok": True, "name": name}
+
+
 def status() -> dict:
     session = read_session()
     return {
@@ -454,6 +529,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path not in (
                 "/mapping/start", "/mapping/stop", "/maps/delete",
                 "/maps/select", "/maps/persist",
+                "/missions/save", "/missions/delete",
                 "/exploration/start", "/exploration/stop"):
             self._send(404, {"error": "not found"})
             return
@@ -478,6 +554,13 @@ class Handler(BaseHTTPRequestHandler):
                     result = select_map(body.get("name", ""))
                 elif self.path == "/maps/persist":
                     result = persist_map(body.get("name", ""))
+                elif self.path == "/missions/save":
+                    result = save_mission(
+                        body.get("name", ""),
+                        body.get("map", ""),
+                        body.get("waypoints"))
+                elif self.path == "/missions/delete":
+                    result = delete_mission(body.get("name", ""))
                 elif self.path == "/exploration/start":
                     result = start_exploration()
                 elif self.path == "/exploration/stop":
@@ -539,6 +622,7 @@ def main() -> None:
     if not PROJECT.is_dir():
         raise SystemExit(f"project directory does not exist: {PROJECT}")
     MAPS.mkdir(parents=True, exist_ok=True)
+    MISSIONS.mkdir(parents=True, exist_ok=True)
     boot_reconcile()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     LOG.info("listening on http://%s:%d (project %s)", HOST, PORT, PROJECT)
