@@ -19,11 +19,23 @@ from fastapi.responses import Response
 from . import __version__, moded
 from .auth import auth_enabled, require_token
 from .maps import MapError, MapIndex, occupancy_to_png
+from .missions import (
+    MISSION_NAME_RE,
+    MissionError,
+    MissionIndex,
+    validate_waypoints,
+)
 from .models import (
     GoalRequest,
     MappingRequest,
     MappingStopRequest,
     MapsResponse,
+    MissionExecuteRequest,
+    MissionInfo,
+    MissionLoopRequest,
+    MissionRecord,
+    MissionsResponse,
+    MissionSaveRequest,
     PoseInfo,
     PoseRequest,
     StatusResponse,
@@ -38,6 +50,8 @@ logger = logging.getLogger("navbot_agent")
 
 START = time.monotonic()
 MAPS_DIR = os.environ.get("NAVBOT_MAPS_DIR", "/data")
+MISSIONS_DIR = os.environ.get(
+    "NAVBOT_MISSIONS_DIR", os.path.join(MAPS_DIR, "missions"))
 CACHE_DIR = os.environ.get("NAVBOT_PREVIEW_CACHE", "/tmp/navbot-previews")
 ENABLE_TF = os.environ.get("NAVBOT_ENABLE_TF", "1").lower() not in (
     "0", "false", "no", "off")
@@ -51,9 +65,11 @@ async def lifespan(app: FastAPI):
     state.start()
     app.state.robot = state
     app.state.maps = MapIndex(MAPS_DIR, CACHE_DIR)
+    app.state.missions = MissionIndex(MISSIONS_DIR)
     logger.info(
-        "navbot-agent v%s maps=%s cache=%s auth=%s tf=%s",
-        __version__, MAPS_DIR, CACHE_DIR, auth_enabled(), ENABLE_TF)
+        "navbot-agent v%s maps=%s missions=%s cache=%s auth=%s tf=%s",
+        __version__, MAPS_DIR, MISSIONS_DIR, CACHE_DIR, auth_enabled(),
+        ENABLE_TF)
     try:
         yield
     finally:
@@ -197,6 +213,10 @@ async def set_goal(goal: GoalRequest, request: Request) -> dict:
     if not snapshot.get("localized"):
         raise HTTPException(
             status_code=409, detail="robot is not localized (stale map->odom)")
+    if (snapshot.get("mission") or {}).get("active"):
+        raise HTTPException(
+            status_code=409,
+            detail="a mission is active; cancel it first")
     if (snapshot.get("goal") or {}).get("active"):
         raise HTTPException(
             status_code=409,
@@ -217,6 +237,11 @@ async def cancel_goal(request: Request) -> dict:
     robot: RobotState = request.app.state.robot
     if not robot.ros_ok:
         raise HTTPException(status_code=503, detail="ROS is not running")
+    snapshot = robot.snapshot()
+    if (snapshot.get("mission") or {}).get("active"):
+        robot.request_mission_cancel(
+            (snapshot.get("mission") or {}).get("name"))
+        return {"cancel_requested": True, "mission": True}
     robot.request_cancel()
     return {"cancel_requested": True}
 
@@ -272,6 +297,9 @@ def load_map(name: str, request: Request) -> dict:
     if snapshot.get("mode") == "mapping":
         raise HTTPException(
             status_code=409, detail="stop mapping before switching maps")
+    if (snapshot.get("mission") or {}).get("active"):
+        raise HTTPException(
+            status_code=409, detail="cancel the active mission first")
     if (snapshot.get("goal") or {}).get("active"):
         raise HTTPException(
             status_code=409, detail="cancel the active goal first")
@@ -308,9 +336,17 @@ async def delete_map(name: str, request: Request) -> dict:
     if snapshot.get("mode") == "mapping":
         raise HTTPException(
             status_code=409, detail="stop mapping before deleting maps")
+    if (snapshot.get("mission") or {}).get("active"):
+        raise HTTPException(
+            status_code=409, detail="cancel the active mission first")
     if (snapshot.get("map_load") or {}).get("active"):
         raise HTTPException(
             status_code=409, detail="a map load is already in progress")
+    missions_index: MissionIndex = request.app.state.missions
+    if entry.name in missions_index.maps_in_use():
+        raise HTTPException(
+            status_code=409,
+            detail="a mission uses this map; delete its missions first")
     active = index.match_active(snapshot.get("map"))
     if active is None:
         load = snapshot.get("map_load") or {}
@@ -324,6 +360,206 @@ async def delete_map(name: str, request: Request) -> dict:
         return moded.delete_map(entry.name)
     except moded.ModedError as exc:
         raise _moded_error(exc) from exc
+
+
+def _mission_record(entry: dict) -> dict:
+    return {**entry, "waypoint_count": len(entry.get("waypoints") or [])}
+
+
+def _validate_mission_waypoints(entry, waypoints) -> list[dict]:
+    try:
+        clean = validate_waypoints(waypoints)
+    except MissionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    meta = {
+        "origin": entry.origin,
+        "width": entry.width,
+        "height": entry.height,
+        "resolution": entry.resolution,
+    }
+    for index, wp in enumerate(clean, start=1):
+        if not _in_map(wp["x"], wp["y"], meta):
+            raise HTTPException(
+                status_code=400,
+                detail=f"waypoint {index} is outside the map")
+    return clean
+
+
+@api.get("/missions", response_model=MissionsResponse)
+async def missions(request: Request) -> dict:
+    index: MissionIndex = request.app.state.missions
+    return {"missions": [_mission_record(item) for item in index.list()]}
+
+
+@api.get("/missions/{name}", response_model=MissionRecord)
+async def mission_detail(name: str, request: Request) -> dict:
+    index: MissionIndex = request.app.state.missions
+    entry = index.get(name)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="unknown mission")
+    return _mission_record(entry)
+
+
+@api.put("/missions/{name}", response_model=MissionRecord)
+async def save_mission(name: str, payload: MissionSaveRequest,
+                       request: Request) -> dict:
+    if not MISSION_NAME_RE.fullmatch(name):
+        raise HTTPException(
+            status_code=400,
+            detail="mission name must be lowercase letters, digits, '-' or '_'")
+    maps_index: MapIndex = request.app.state.maps
+    map_entry = maps_index.get(payload.map)
+    if map_entry is None:
+        raise HTTPException(status_code=404, detail="unknown map")
+    waypoints = _validate_mission_waypoints(
+        map_entry, [item.model_dump() for item in payload.waypoints])
+    robot: RobotState = request.app.state.robot
+    snapshot = robot.snapshot()
+    active_mission = snapshot.get("mission") or {}
+    if active_mission.get("active") and active_mission.get("name") == name:
+        raise HTTPException(
+            status_code=409,
+            detail="cancel the active mission before editing it")
+    try:
+        result = moded.save_mission(name, map_entry.name, waypoints)
+    except moded.ModedError as exc:
+        raise _moded_error(exc) from exc
+    index: MissionIndex = request.app.state.missions
+    entry = index.get(name)
+    if entry is None:
+        return {
+            "name": name,
+            "map": map_entry.name,
+            "waypoints": waypoints,
+            "waypoint_count": len(waypoints),
+            "mtime": result.get("mtime"),
+        }
+    return _mission_record(entry)
+
+
+@api.delete("/missions/{name}")
+async def delete_mission(name: str, request: Request) -> dict:
+    index: MissionIndex = request.app.state.missions
+    entry = index.get(name)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="unknown mission")
+    robot: RobotState = request.app.state.robot
+    snapshot = robot.snapshot()
+    active_mission = snapshot.get("mission") or {}
+    if active_mission.get("active") and active_mission.get("name") == name:
+        raise HTTPException(
+            status_code=409,
+            detail="cancel the active mission before deleting it")
+    try:
+        return moded.delete_mission(name)
+    except moded.ModedError as exc:
+        raise _moded_error(exc) from exc
+
+
+@api.post("/missions/{name}/execute", status_code=202)
+async def execute_mission(name: str, request: Request,
+                          payload: MissionExecuteRequest | None = None) -> dict:
+    index: MissionIndex = request.app.state.missions
+    entry = index.get(name)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="unknown mission")
+    robot: RobotState = request.app.state.robot
+    snapshot = robot.snapshot()
+    if not snapshot.get("ros_ok"):
+        raise HTTPException(status_code=503, detail="ROS is not running")
+    if snapshot.get("mode") != "navigation":
+        raise HTTPException(
+            status_code=409, detail="navigation mode is required")
+    if snapshot.get("nav2_active") is not True:
+        raise HTTPException(status_code=409, detail="nav2 is not active")
+    if not snapshot.get("localized"):
+        raise HTTPException(
+            status_code=409, detail="robot is not localized (stale map->odom)")
+    if (snapshot.get("mission") or {}).get("active"):
+        raise HTTPException(
+            status_code=409,
+            detail="a mission is already active; cancel it first")
+    if (snapshot.get("goal") or {}).get("active"):
+        raise HTTPException(
+            status_code=409,
+            detail="a goal is already active; cancel it first")
+    maps_index: MapIndex = request.app.state.maps
+    active_name = maps_index.match_active(snapshot.get("map"))
+    if active_name is None:
+        active_name = (snapshot.get("map") or {}).get("name")
+    if active_name != entry["map"]:
+        raise HTTPException(
+            status_code=409,
+            detail=f"load map {entry['map']} before running this mission")
+    map_entry = maps_index.get(entry["map"])
+    if map_entry is None:
+        raise HTTPException(status_code=409, detail="mission map is missing")
+    waypoints = _validate_mission_waypoints(map_entry, entry["waypoints"])
+    loop = bool(payload.loop) if payload is not None else False
+    robot.request_mission_start(
+        name, entry["map"], waypoints, loop=loop)
+    return {
+        "accepted": True,
+        "name": name,
+        "map": entry["map"],
+        "waypoints": len(waypoints),
+        "loop": loop,
+        "state": "queued",
+    }
+
+
+def _require_active_mission(request: Request, name: str) -> dict:
+    robot: RobotState = request.app.state.robot
+    snapshot = robot.snapshot()
+    mission = snapshot.get("mission") or {}
+    if not mission.get("active"):
+        raise HTTPException(status_code=409, detail="no active mission")
+    if mission.get("name") != name:
+        raise HTTPException(
+            status_code=409,
+            detail=f"active mission is {mission.get('name')}")
+    return mission
+
+
+@api.post("/missions/{name}/pause", status_code=202)
+async def pause_mission(name: str, request: Request) -> dict:
+    mission = _require_active_mission(request, name)
+    if mission.get("state") != "running":
+        raise HTTPException(
+            status_code=409,
+            detail=f"mission is {mission.get('state')}, not running")
+    request.app.state.robot.request_mission_pause(name)
+    return {"accepted": True, "name": name, "state": "pausing"}
+
+
+@api.post("/missions/{name}/resume", status_code=202)
+async def resume_mission(name: str, request: Request) -> dict:
+    mission = _require_active_mission(request, name)
+    if mission.get("state") != "paused":
+        raise HTTPException(
+            status_code=409,
+            detail=f"mission is {mission.get('state')}, not paused")
+    request.app.state.robot.request_mission_resume(name)
+    return {"accepted": True, "name": name, "state": "running"}
+
+
+@api.post("/missions/{name}/cancel", status_code=202)
+async def cancel_mission(name: str, request: Request) -> dict:
+    _require_active_mission(request, name)
+    request.app.state.robot.request_mission_cancel(name)
+    return {"accepted": True, "name": name, "state": "canceling"}
+
+
+@api.post("/missions/{name}/loop", status_code=202)
+async def loop_mission(name: str, request: Request,
+                       payload: MissionLoopRequest | None = None) -> dict:
+    mission = _require_active_mission(request, name)
+    if payload is not None and payload.loop is not None:
+        loop = bool(payload.loop)
+    else:
+        loop = not bool(mission.get("loop"))
+    request.app.state.robot.request_mission_loop(loop, name)
+    return {"accepted": True, "name": name, "loop": loop}
 
 
 @api.post("/mapping/start", status_code=202)
@@ -357,6 +593,9 @@ def start_mapping(payload: MappingRequest, request: Request) -> dict:
 
     robot: RobotState = request.app.state.robot
     snapshot = robot.snapshot()
+    if (snapshot.get("mission") or {}).get("active"):
+        raise HTTPException(
+            status_code=409, detail="cancel the active mission first")
     if (snapshot.get("goal") or {}).get("active"):
         raise HTTPException(
             status_code=409, detail="cancel the active goal first")

@@ -38,6 +38,11 @@ out (repo may be public).
   `transfer` → UDP motion host.
 - TF: `map→odom→base_link→laser`; `map→odom` from AMCL or RTAB-Map;
   `odom→base_link` from the EKF.
+- Missions: `data/localization/missions/<name>.json` (`name`, bound `map`,
+  ordered `{x,y,yaw}` waypoints). The agent reads `/data` ro; saves/deletes go
+  through `navbot-moded`. Execution requires navigation mode, active nav2, a
+  localized robot, the mission's map active, and no other goal/mission. Active
+  missions support pause/resume/cancel and looping.
 
 ## Odometry (important)
 
@@ -65,6 +70,11 @@ docker compose restart localization      # reload ekf.yaml / launch
 docker compose restart navigation        # reload nav2 YAML
 ./scripts/install_udev.sh                # /dev/mylidar (RPLIDAR S3)
 docker compose build agent               # lite3-agent:jazzy
+
+# missions (agent API)
+curl -s http://127.0.0.1:8080/api/v1/missions
+curl -s -XPOST http://127.0.0.1:8080/api/v1/missions/<name>/execute
+curl -s -XPOST http://127.0.0.1:8080/api/v1/missions/<name>/cancel
 ```
 
 ## Gotchas
