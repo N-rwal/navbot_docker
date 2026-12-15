@@ -31,11 +31,18 @@ public repo — keep secrets out).
   Consumes `/map` + `map→odom` from `localization`; mode/map switches never
   restart nav2.
 - `agent`: FastAPI + one rclpy node; pose from `/tf`; no `docker.sock`; modes
-  inferred from ROS + the helper's mapping session marker.
+  inferred from ROS + the helper's mapping session marker. Runs missions as
+  sequenced `NavigateToPose` goals (pause/resume/cancel) while idle.
 - `navbot-moded`: host systemd helper (`127.0.0.1:8091`, docker group) owning
-  mapping start/stop/save, map select/persist, exploration, boot reconcile.
-  Active map: `data/localization/active_map` (name) + `active_map.yaml`
-  (pointer). Session marker: `data/localization/.navbot-session.json`.
+  mapping start/stop/save, map select/persist, mission save/delete, exploration,
+  boot reconcile. Active map: `data/localization/active_map` (name) +
+  `active_map.yaml` (pointer). Session marker:
+  `data/localization/.navbot-session.json`.
+- Missions: `data/localization/missions/<name>.json` (`name`, bound `map`,
+  ordered `{x,y,yaw}` waypoints); agent reads `/data` ro, writes go through
+  `navbot-moded`. Executing requires the mission's map to be the active,
+  localized map and no active goal/mission. Active missions can be paused,
+  resumed, canceled, and toggled to loop from the last waypoint.
 - `network_mode: host`, `ipc: host`, DDS `ROS_DOMAIN_ID=0`,
   `ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`.
 
@@ -61,6 +68,12 @@ docker compose --profile nav down
 curl -s -XPOST -d '{"name":"maps/layer1"}' http://127.0.0.1:8091/maps/select
 curl -s -XPOST http://127.0.0.1:8091/exploration/start
 curl -s -XPOST http://127.0.0.1:8091/exploration/stop
+
+# missions (saved/executed through the agent)
+curl -s http://127.0.0.1:8080/api/v1/missions
+curl -s -XPOST http://127.0.0.1:8080/api/v1/missions/<name>/execute
+curl -s -XPOST http://127.0.0.1:8080/api/v1/missions/<name>/pause
+curl -s -XPOST http://127.0.0.1:8080/api/v1/missions/<name>/cancel
 ```
 
 ## Devices

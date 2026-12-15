@@ -100,11 +100,22 @@ Config/launch are bind-mounted over the image, so edits apply on
 | `POST /api/v1/mapping/start` | `{name, expand}` |
 | `POST /api/v1/mapping/stop` | save the map, mark it active, return to static |
 | `POST /api/v1/exploration/start`, `/stop` | RTAB-Map exploration ↔ static |
+| `GET /api/v1/missions` | list missions (bound map + waypoints) |
+| `GET/PUT/DELETE /api/v1/missions/{name}` | read/create/update/delete a mission |
+| `POST /api/v1/missions/{name}/execute` | run waypoints in order (requires active map + localized) |
+| `POST /api/v1/missions/{name}/pause`, `/resume`, `/cancel` | mission control |
+| `POST /api/v1/missions/{name}/loop` | toggle/loop active mission (`{"loop": true/false}` or omit to toggle) |
 | `GET /openapi.json`, `/docs` | OpenAPI schema/docs |
 
 `mode` is `navigation`, `mapping` (helper session marker), `idle` or `unknown`.
+Missions are stored as `<maps_root>/missions/<name>.json` with an ordered list
+of `{x, y, yaw}` waypoints and a bound saved map; execute requires that map to
+be active. Status includes `mission` state/index.
 Auth is off unless `NAVBOT_API_TOKEN` is set in `.env` (gitignored); see
 `.env.example`.
+
+`navbot-moded` (host, `127.0.0.1:8091`) also allowlists mission save/delete so
+the agent (data mount read-only) never needs Docker access.
 
 ## Configuration
 

@@ -69,6 +69,8 @@ class _AgentNode(Node):
         self._zero_until = 0.0
         self._map_load_pending = False
         self._map_load_since = 0.0
+        self._mission: dict | None = None
+        self._mission_goal = False
 
         map_qos = QoSProfile(
             history=HistoryPolicy.KEEP_LAST,
@@ -186,21 +188,38 @@ class _AgentNode(Node):
                 self._load_map(payload)
             elif kind == "initialpose":
                 self._publish_initialpose(payload)
+            elif kind == "mission_start":
+                self._start_mission(payload)
+            elif kind == "mission_pause":
+                self._pause_mission()
+            elif kind == "mission_resume":
+                self._resume_mission()
+            elif kind == "mission_cancel":
+                self._cancel_mission()
+            elif kind == "mission_loop":
+                self._set_mission_loop(payload)
 
     def _send_goal(self, payload: dict) -> None:
         if self._sending or self._active_handle is not None:
             self._state.set_goal(
                 state="rejected", error="another goal is active")
+            if self._mission_goal:
+                self._fail_mission("another goal is active")
             return
         try:
             if not self._nav_client.server_is_ready():
                 self._state.set_goal(
                     state="rejected",
                     error="navigate_to_pose action server not ready")
+                if self._mission_goal:
+                    self._fail_mission(
+                        "navigate_to_pose action server not ready")
                 return
         except Exception:
             self._state.set_goal(
                 state="rejected", error="action client unavailable")
+            if self._mission_goal:
+                self._fail_mission("action client unavailable")
             return
 
         goal = NavigateToPose.Goal()
@@ -225,6 +244,8 @@ class _AgentNode(Node):
             self._sending = False
             self._state.set_goal(
                 state="rejected", error=f"send failed: {exc}")
+            if self._mission_goal:
+                self._fail_mission(f"send failed: {exc}")
             logger.exception("failed to send NavigateToPose goal")
 
     def _on_goal_response(self, future) -> None:
@@ -234,11 +255,15 @@ class _AgentNode(Node):
         except Exception as exc:
             self._state.set_goal(
                 state="rejected", error=f"goal response failed: {exc}")
+            if self._mission_goal:
+                self._fail_mission(f"goal response failed: {exc}")
             return
         if not handle.accepted:
             self._cancel_pending = False
             self._state.set_goal(
                 state="rejected", error="nav2 rejected the goal")
+            if self._mission_goal:
+                self._fail_mission("nav2 rejected the goal")
             return
 
         self._active_handle = handle
@@ -254,6 +279,8 @@ class _AgentNode(Node):
             return
         self._state.set_goal(
             distance_remaining=distance, updated_at=time.monotonic())
+        if self._mission is not None and self._mission_goal:
+            self._state.set_mission(distance_remaining=distance)
 
     def _on_goal_result(self, future) -> None:
         self._active_handle = None
@@ -263,6 +290,8 @@ class _AgentNode(Node):
         except Exception as exc:
             self._state.set_goal(
                 state="failed", error=f"result failed: {exc}")
+            if self._mission_goal:
+                self._fail_mission(f"result failed: {exc}")
             return
         if status == GoalStatus.STATUS_SUCCEEDED:
             self._state.set_goal(
@@ -277,6 +306,163 @@ class _AgentNode(Node):
                 error="nav2 aborted the goal")
         else:
             self._state.set_goal(state="finished", result_status=status)
+        if self._mission is not None and self._mission_goal:
+            self._on_mission_goal_result(status)
+
+    # -- missions ----------------------------------------------------------
+    def _start_mission(self, payload: dict) -> None:
+        if self._mission is not None or self._sending or \
+                self._active_handle is not None:
+            self._state.set_mission(
+                state="rejected", error="another goal or mission is active")
+            return
+        waypoints = payload.get("waypoints") or []
+        if not waypoints:
+            self._state.set_mission(
+                state="rejected", error="mission has no waypoints")
+            return
+        loop = bool(payload.get("loop", False))
+        self._mission = {
+            "name": payload.get("name"),
+            "map": payload.get("map"),
+            "waypoints": waypoints,
+            "index": 0,
+            "loop": loop,
+            "paused": False,
+            "canceling": False,
+        }
+        self._state.set_mission(
+            state="running",
+            name=payload.get("name"),
+            map=payload.get("map"),
+            index=0,
+            total=len(waypoints),
+            loop=loop,
+            distance_remaining=None,
+            error=None)
+        self._send_mission_current()
+
+    def _send_mission_current(self) -> None:
+        if self._mission is None:
+            return
+        index = int(self._mission["index"])
+        waypoints = self._mission["waypoints"]
+        if index < 0 or index >= len(waypoints):
+            self._finish_mission("succeeded")
+            return
+        waypoint = waypoints[index]
+        now = time.monotonic()
+        self._state.set_goal(
+            state="sending",
+            goal_id=f"{self._mission.get('name')}#{index + 1}",
+            x=float(waypoint["x"]),
+            y=float(waypoint["y"]),
+            yaw=float(waypoint.get("yaw", 0.0)),
+            frame="map",
+            distance_remaining=None,
+            result_status=None,
+            error=None,
+            sent_at=now,
+            updated_at=now)
+        self._mission_goal = True
+        self._send_goal({
+            "x": waypoint["x"],
+            "y": waypoint["y"],
+            "yaw": waypoint.get("yaw", 0.0),
+            "frame": "map",
+        })
+
+    def _on_mission_goal_result(self, status: int) -> None:
+        self._mission_goal = False
+        mission = self._mission
+        if mission is None:
+            return
+        if status == GoalStatus.STATUS_SUCCEEDED:
+            next_index = mission["index"] + 1
+            if next_index >= len(mission["waypoints"]):
+                if mission.get("loop"):
+                    next_index = 0
+                else:
+                    self._finish_mission("succeeded")
+                    return
+            if mission.get("paused"):
+                mission["index"] = next_index
+                self._state.set_mission(
+                    state="paused", index=next_index,
+                    distance_remaining=None, error=None)
+                return
+            mission["index"] = next_index
+            self._state.set_mission(
+                index=next_index, distance_remaining=None)
+            self._send_mission_current()
+        elif status == GoalStatus.STATUS_CANCELED:
+            if mission.get("canceling"):
+                self._finish_mission("canceled")
+            elif mission.get("paused"):
+                self._state.set_mission(
+                    state="paused", distance_remaining=None, error=None)
+            else:
+                self._finish_mission("canceled")
+        elif status == GoalStatus.STATUS_ABORTED:
+            self._finish_mission("failed", "nav2 aborted the goal")
+        else:
+            self._finish_mission(
+                "failed", f"goal finished with status {status}")
+
+    def _finish_mission(self, state: str, error: str | None = None) -> None:
+        mission = self._mission
+        if mission is not None:
+            self._state.set_mission(
+                state=state,
+                name=mission.get("name"),
+                map=mission.get("map"),
+                index=mission.get("index", 0),
+                total=len(mission.get("waypoints") or []),
+                distance_remaining=None,
+                error=error)
+        self._mission = None
+        self._mission_goal = False
+
+    def _fail_mission(self, error: str) -> None:
+        self._finish_mission("failed", error)
+
+    def _pause_mission(self) -> None:
+        mission = self._mission
+        if mission is None or mission.get("paused"):
+            return
+        mission["paused"] = True
+        self._state.set_mission(state="paused", error=None)
+        if self._sending or self._active_handle is not None:
+            self._cancel_goal()
+
+    def _resume_mission(self) -> None:
+        mission = self._mission
+        if mission is None or not mission.get("paused"):
+            return
+        if self._sending or self._active_handle is not None:
+            return
+        mission["paused"] = False
+        self._state.set_mission(state="running", error=None)
+        self._send_mission_current()
+
+    def _cancel_mission(self) -> None:
+        mission = self._mission
+        if mission is None:
+            return
+        mission["canceling"] = True
+        mission["paused"] = False
+        self._state.set_mission(state="canceling", error=None)
+        if self._sending or self._active_handle is not None:
+            self._cancel_goal()
+        else:
+            self._finish_mission("canceled")
+
+    def _set_mission_loop(self, payload: dict) -> None:
+        if self._mission is None:
+            return
+        loop = bool(payload.get("loop", False))
+        self._mission["loop"] = loop
+        self._state.set_mission(loop=loop)
 
     def _cancel_goal(self) -> None:
         self._zero_until = time.monotonic() + 1.0
@@ -417,6 +603,17 @@ class RobotState:
             "result_status": None,
             "error": None,
             "sent_at": None,
+            "updated_at": None,
+        }
+        self._mission: dict = {
+            "state": "idle",
+            "name": None,
+            "map": None,
+            "index": 0,
+            "total": 0,
+            "loop": False,
+            "distance_remaining": None,
+            "error": None,
             "updated_at": None,
         }
 
@@ -585,6 +782,68 @@ class RobotState:
 
     def request_cancel(self) -> None:
         self._commands.put(("cancel", None))
+
+    # -- mission commands --------------------------------------------------
+    def request_mission_start(self, name: str, map_name: str,
+                              waypoints: list[dict],
+                              loop: bool = False) -> None:
+        now = time.monotonic()
+        with self._lock:
+            self._mission.update({
+                "state": "queued",
+                "name": name,
+                "map": map_name,
+                "index": 0,
+                "total": len(waypoints),
+                "loop": bool(loop),
+                "distance_remaining": None,
+                "error": None,
+                "updated_at": now,
+            })
+        self._commands.put(("mission_start", {
+            "name": name,
+            "map": map_name,
+            "waypoints": waypoints,
+            "loop": bool(loop),
+        }))
+
+    def request_mission_pause(self, name: str | None = None) -> None:
+        payload = {"name": name} if name else {}
+        self._commands.put(("mission_pause", payload))
+
+    def request_mission_resume(self, name: str | None = None) -> None:
+        payload = {"name": name} if name else {}
+        self._commands.put(("mission_resume", payload))
+
+    def request_mission_cancel(self, name: str | None = None) -> None:
+        with self._lock:
+            if self._mission.get("state") in (
+                    "queued", "running", "paused", "canceling"):
+                self._mission["state"] = "canceling"
+                self._mission["updated_at"] = time.monotonic()
+        payload = {"name": name} if name else {}
+        self._commands.put(("mission_cancel", payload))
+
+    def request_mission_loop(self, loop: bool,
+                             name: str | None = None) -> None:
+        with self._lock:
+            self._mission["loop"] = bool(loop)
+            self._mission["updated_at"] = time.monotonic()
+        self._commands.put(("mission_loop", {
+            "name": name, "loop": bool(loop)}))
+
+    def set_mission(self, **changes) -> None:
+        with self._lock:
+            self._mission.update(changes)
+            self._mission["updated_at"] = time.monotonic()
+
+    def mission_snapshot(self) -> dict:
+        with self._lock:
+            mission = copy.deepcopy(self._mission)
+        mission["age_s"] = _age(time.monotonic(), mission.get("updated_at"))
+        mission["active"] = mission.get("state") in (
+            "queued", "running", "paused", "canceling")
+        return mission
 
     def next_command(self) -> tuple[str, dict | None]:
         return self._commands.get_nowait()
@@ -764,6 +1023,7 @@ class RobotState:
                 "map_age_s": live_map_age,
             },
             "goal": self.goal_snapshot(),
+            "mission": self.mission_snapshot(),
             "map_load": self.map_load_snapshot(),
             "map_publishers": publishers,
             "tf": tf,
