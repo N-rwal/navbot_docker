@@ -55,3 +55,24 @@ ros2 lifecycle get /controller_server
 `agent` (profile `nav`) exposes `http://<host>:8080/api/v1/...` (status, pose,
 maps, goals). Set `NAVBOT_API_TOKEN` in `.env` before exposing it beyond a
 trusted LAN.
+
+Missions are bound to a saved map and stored under `data/localization/missions/`
+(agent mount is read-only; saves/deletes go through `navbot-moded`). Manage them
+from the GUI Missions drawer or the API:
+
+```bash
+curl -s http://127.0.0.1:8080/api/v1/missions
+curl -s -XPUT -H 'Content-Type: application/json' \
+  -d '{"map":"maps/layer1","waypoints":[{"x":0.0,"y":0.0,"yaw":0.0},{"x":1.0,"y":0.5,"yaw":1.57}]}' \
+  http://127.0.0.1:8080/api/v1/missions/patrol
+curl -s -XPOST http://127.0.0.1:8080/api/v1/missions/patrol/execute
+curl -s -XPOST http://127.0.0.1:8080/api/v1/missions/patrol/pause
+curl -s -XPOST http://127.0.0.1:8080/api/v1/missions/patrol/resume
+curl -s -XPOST http://127.0.0.1:8080/api/v1/missions/patrol/loop
+curl -s -XPOST http://127.0.0.1:8080/api/v1/missions/patrol/cancel
+curl -s -XDELETE http://127.0.0.1:8080/api/v1/missions/patrol
+```
+
+Execution requires navigation mode, active nav2, a localized robot, the
+mission's map active, and no other goal/mission. Maps referenced by a mission
+cannot be deleted until the mission is removed.

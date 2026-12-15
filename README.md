@@ -122,6 +122,15 @@ Goal: publish `/goal_pose` (RViz **2D Goal Pose**) — `goal_pose_bridge` calls
 the local `navigate_to_pose` action. Laptop RViz: `ROS_DOMAIN_ID=0`,
 `ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`, fixed frame `map`.
 
+## Missions
+
+Missions are saved per map (`data/localization/missions/<name>.json`, ordered
+`{x,y,yaw}` waypoints) and managed from the GUI Missions drawer or the agent
+API (`/api/v1/missions`, execute/pause/resume/cancel/loop). The agent mount is
+read-only, so `navbot-moded` owns mission writes/deletes. Running a mission
+requires navigation mode, active nav2, localization, the mission's map active,
+and no other goal/mission; active missions can loop from waypoint 1.
+
 ## Configuration
 
 | File | Purpose |
