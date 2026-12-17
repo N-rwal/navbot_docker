@@ -69,6 +69,20 @@ docker compose logs -f --tail=50 arm
 - Port override: `NAVBOT_ARM_PORT` (default `/dev/openmanipulator`).
 - Not started by `navbot.service` at boot; start manually when needed.
 
+## Deployment on navbot (radxa-cubie-a7s)
+
+- Host: `radxa@radxa-cubie-a7s.home.arpa` (10.10.0.75), aarch64 Debian 11,
+  repo `/home/radxa/navbot_docker` on branch `feature/robot-arm`.
+- Built `navbot-arm:jazzy` on the host; verified passive start, active start
+  (Torque ON), `/joint_states` + `/dxl_state`, and clean `docker compose stop`
+  (SIGINT → Torque OFF, exit 0). `/dev/openmanipulator -> ttyUSB2`,
+  `latency_timer=1`.
+- Service is manual/`restart: "no"`; stopped by default. At 100 Hz it logs some
+  overrun warnings while navbot is loaded (host load ~5) — still functional;
+  lower the controller rate if it becomes an issue.
+- Future direction: Oculus Quest teleoperation (VR controller → arm commands);
+  not implemented yet.
+
 ### Inspect / control from inside the container
 
 ```bash
