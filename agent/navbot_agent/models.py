@@ -172,6 +172,16 @@ class MissionsResponse(BaseModel):
     missions: list[MissionRecord]
 
 
+class SystemInfo(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    hostname: str
+    uptime_s: float | None = None
+    kernel: str | None = None
+    time: float | None = None
+    agent_version: str | None = None
+
+
 class StatusResponse(BaseModel):
     model_config = ConfigDict(extra="allow")
 

@@ -90,3 +90,11 @@ def save_mission(name: str, map_name: str, waypoints: list[dict]) -> dict:
 
 def delete_mission(name: str) -> dict:
     return _request("/missions/delete", {"name": name}, timeout=30)
+
+
+def system_info() -> dict:
+    return _request("/system/info", None, timeout=8)
+
+
+def shutdown_host() -> dict:
+    return _request("/system/shutdown", {}, timeout=10)
