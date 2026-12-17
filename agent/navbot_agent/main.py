@@ -39,6 +39,7 @@ from .models import (
     PoseInfo,
     PoseRequest,
     StatusResponse,
+    SystemInfo,
 )
 from .state import RobotState
 
@@ -644,6 +645,39 @@ def stop_exploration() -> dict:
         return moded.stop_exploration()
     except moded.ModedError as exc:
         raise _moded_error(exc) from exc
+
+
+@api.get("/system/info", response_model=SystemInfo)
+def system_info() -> dict:
+    try:
+        result = moded.system_info()
+    except moded.ModedError as exc:
+        raise _moded_error(exc) from exc
+    result["agent_version"] = __version__
+    return result
+
+
+@api.post("/system/shutdown", status_code=202)
+def shutdown_host(request: Request) -> dict:
+    robot: RobotState = request.app.state.robot
+    snapshot = robot.snapshot()
+    if (snapshot.get("mission") or {}).get("active"):
+        raise HTTPException(
+            status_code=409, detail="cancel the active mission first")
+    if (snapshot.get("goal") or {}).get("active"):
+        raise HTTPException(
+            status_code=409, detail="cancel the active goal first")
+    if snapshot.get("mode") == "mapping":
+        raise HTTPException(
+            status_code=409, detail="stop mapping before shutting down")
+    if (snapshot.get("map_load") or {}).get("active"):
+        raise HTTPException(
+            status_code=409, detail="wait for map load to finish")
+    try:
+        result = moded.shutdown_host()
+    except moded.ModedError as exc:
+        raise _moded_error(exc) from exc
+    return {"accepted": True, **result}
 
 
 app.include_router(api)

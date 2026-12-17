@@ -505,6 +505,43 @@ def status() -> dict:
     }
 
 
+def system_info() -> dict:
+    uptime = None
+    try:
+        uptime = float(Path("/proc/uptime").read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        pass
+    uname = os.uname()
+    return {
+        "hostname": uname.nodename,
+        "kernel": uname.release,
+        "uptime_s": uptime,
+        "time": time.time(),
+    }
+
+
+def _poweroff() -> None:
+    command = ["sudo", "-n", "/bin/systemctl", "poweroff"]
+    try:
+        process = subprocess.run(
+            command, capture_output=True, text=True, timeout=30)
+        if process.returncode != 0:
+            LOG.error("poweroff failed: %s",
+                      (process.stderr or process.stdout).strip())
+        else:
+            LOG.info("poweroff requested")
+    except Exception:
+        LOG.exception("poweroff failed")
+
+
+def request_shutdown() -> dict:
+    timer = threading.Timer(1.5, _poweroff)
+    timer.daemon = True
+    timer.start()
+    LOG.info("poweroff scheduled")
+    return {"ok": True, "state": "shutting_down"}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "navbot-moded/0.1"
 
@@ -522,6 +559,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path in ("/healthz", "/status"):
             self._send(200, status())
+        elif self.path == "/system/info":
+            self._send(200, system_info())
         else:
             self._send(404, {"error": "not found"})
 
@@ -530,6 +569,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/mapping/start", "/mapping/stop", "/maps/delete",
                 "/maps/select", "/maps/persist",
                 "/missions/save", "/missions/delete",
+                "/system/shutdown",
                 "/exploration/start", "/exploration/stop"):
             self._send(404, {"error": "not found"})
             return
@@ -561,6 +601,8 @@ class Handler(BaseHTTPRequestHandler):
                         body.get("waypoints"))
                 elif self.path == "/missions/delete":
                     result = delete_mission(body.get("name", ""))
+                elif self.path == "/system/shutdown":
+                    result = request_shutdown()
                 elif self.path == "/exploration/start":
                     result = start_exploration()
                 elif self.path == "/exploration/stop":

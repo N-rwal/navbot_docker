@@ -1,7 +1,7 @@
 [Unit]
 Description=navbot map mode helper (localhost allowlisted compose transitions)
 Requires=docker.service
-After=docker.service
+After=docker.service navbot.service
 
 [Service]
 Type=simple
