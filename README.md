@@ -19,6 +19,7 @@ STM32 omni base, lidar ICP odometry, nav2, and RTAB-Map for SLAM/mapping.
 | `navigation` | nav2 controller/planner/behavior/BT/smoother + `goal_pose_bridge` (`static_map:=false`, always on) |
 | `agent` | FastAPI HTTP API on `:8080` (`navbot-agent` image) |
 | `mapping` | profile `mapping`: RTAB-Map mapping session container |
+| `arm` | profile `arm`: OpenManipulator-X ros2_control via FT232H (`/dev/openmanipulator`), optional/on-demand |
 
 `navbot-moded` (host, `127.0.0.1:8091`) allowlists mapping start/stop/save, map
 select/persist, exploration start/stop, and the boot-mode reconcile. The agent
@@ -41,7 +42,8 @@ privileged and bind-mounts `/dev` so the udev symlinks are visible.
 
 - Docker Engine + Compose v2 (aarch64 Linux).
 - Device symlinks (once): `./scripts/install_udev.sh` → `/dev/mylidar` (LD06,
-  CP210x), `/dev/myimu` (IMU, CH340); STM32 at `/dev/ttyACM0`.
+  CP210x), `/dev/myimu` (IMU, CH340), `/dev/openmanipulator` (FT232H arm);
+  STM32 at `/dev/ttyACM0`.
 - Image `navbot:jazzy` (~1.4 GB).
 
 ## Quick start
@@ -80,6 +82,23 @@ Config/launch are bind-mounted over the image, so edits apply on
 | `/dev/mylidar` | LD06 lidar (CP210x `10c4:ea60`) |
 | `/dev/myimu` | Yahboom IMU (CH340 `1a86:7523`) |
 | `/dev/ttyACM0` | STM32 motor controller |
+| `/dev/openmanipulator` | OpenManipulator-X DYNAMIXEL bus (FT232H `0403:6014`) |
+
+## Robot arm (profile `arm`)
+
+Optional OpenManipulator-X service; not started at boot. Build/start on demand:
+
+```bash
+docker compose build arm
+docker compose --profile arm up -d arm
+docker compose logs -f --tail=50 arm
+docker compose --profile arm stop arm
+```
+
+Defaults to the active xacro (torque enabled, holds present pose, no RViz).
+Set `NAVBOT_ARM_CONTROL_TYPE=open_manipulator_x_position_local_passive` in
+`.env` for torque off. See [docs/ARM.md](docs/ARM.md) for calibration,
+headless actions/teleop and shutdown notes.
 
 ## HTTP API (port 8080)
 

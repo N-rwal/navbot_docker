@@ -16,7 +16,8 @@ public repo — keep secrets out).
   `navbot-agent:jazzy` (agent; `FROM navbot:jazzy` + FastAPI/uvicorn).
 - Services: `bringup`, `localization`, `navigation` (profile `nav`; started at
   boot by `navbot.service`), `agent` (profile `nav`, `:8080`), `mapping`
-  (profile `mapping`, RTAB-Map session, no restart).
+  (profile `mapping`, RTAB-Map session, no restart), `arm` (profile `arm`,
+  optional OpenManipulator-X control, manual start).
 - `src/navbot_docker_bringup/{config,launch}` are bind-mounted read-only over the
   installed copies → edits apply with `docker compose restart <service>`; node
   source changes need a rebuild.
@@ -78,8 +79,22 @@ curl -s -XPOST http://127.0.0.1:8080/api/v1/missions/<name>/cancel
 
 ## Devices
 
-`/dev/mylidar` (LD06, CP210x), `/dev/myimu` (IMU, CH340), `/dev/ttyACM0` (STM32);
-installed by `scripts/install_udev.sh`.
+`/dev/mylidar` (LD06, CP210x), `/dev/myimu` (IMU, CH340), `/dev/ttyACM0` (STM32),
+`/dev/openmanipulator` (FT232H `0403:6014`, latency_timer=1); installed by
+`scripts/install_udev.sh`.
+
+## Robot arm (`navbot-arm`)
+
+- Image `navbot-arm:jazzy` built from `docker/Dockerfile.arm` (separate from
+  `navbot:jazzy`; clones pinned ROBOTIS jazzy packages at build time and copies
+  the local xacros in `arm/`). Profile `arm`, manual start, `restart: "no"`.
+- `docker compose build arm && docker compose --profile arm up -d arm`.
+  Stop with `docker compose --profile arm stop arm` (service uses
+  `stop_signal: SIGINT` so Torque OFF is written).
+- Default active xacro enables torque and holds pose; passive mode via
+  `NAVBOT_ARM_CONTROL_TYPE=open_manipulator_x_position_local_passive`.
+- Calibration offsets (ID10 yaw, ID12 joint3, XL430 gripper) and details:
+  `docs/ARM.md`.
 
 ## Key gotchas
 

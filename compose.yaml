@@ -129,3 +129,33 @@ services:
       timeout: 5s
       retries: 3
       start_period: 20s
+
+  # OpenManipulator-X arm (DYNAMIXEL bus via FT232H -> /dev/openmanipulator).
+  # Optional profile; not started by navbot.service at boot. Start on demand:
+  #   docker compose --profile arm up -d arm
+  # Default active xacro enables torque at launch and holds the present pose.
+  # For torque-off / hand-move checks set in .env:
+  #   NAVBOT_ARM_CONTROL_TYPE=open_manipulator_x_position_local_passive
+  arm:
+    <<: *ros
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.arm
+    image: navbot-arm:jazzy
+    container_name: navbot-arm
+    profiles: ["arm"]
+    restart: "no"
+    # /dev so the udev symlink (/dev/openmanipulator) is visible.
+    privileged: true
+    volumes:
+      - /dev:/dev
+    # SIGINT matches an interactive Ctrl-C so ros2_control deactivates the
+    # hardware interface and writes Torque OFF before the container exits.
+    stop_signal: SIGINT
+    stop_grace_period: 20s
+    command: >
+      ros2 launch open_manipulator_bringup open_manipulator_x.launch.py
+      port_name:=${NAVBOT_ARM_PORT:-/dev/openmanipulator}
+      ros2_control_type:=${NAVBOT_ARM_CONTROL_TYPE:-open_manipulator_x_position_local}
+      init_position:=false
+      start_rviz:=false
