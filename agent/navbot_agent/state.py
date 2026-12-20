@@ -32,7 +32,7 @@ from rclpy.qos import (
     ReliabilityPolicy,
 )
 from sensor_msgs.msg import JointState, LaserScan
-from std_srvs.srv import Trigger
+from std_srvs.srv import SetBool, Trigger
 from tf2_msgs.msg import TFMessage
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
@@ -123,6 +123,8 @@ class _AgentNode(Node):
             JointState, "/joint_states", state.on_joint_state, 10)
         self._gripper_client = ActionClient(
             self, GripperCommand, "/gripper_controller/gripper_cmd")
+        self._torque_client = self.create_client(
+            SetBool, "/dynamixel_hardware_interface/set_dxl_torque")
         self.create_timer(0.05, self._process_commands)
         self.create_timer(0.05, self._teleop_tick)
         self.create_timer(0.1, self._watchdog)
@@ -243,6 +245,8 @@ class _AgentNode(Node):
                 self._publish_arm_joints(payload)
             elif kind == "arm_gripper":
                 self._send_arm_gripper(payload)
+            elif kind == "arm_torque":
+                self._send_arm_torque(payload)
 
     def _send_goal(self, payload: dict) -> None:
         if self._sending or self._active_handle is not None:
@@ -694,6 +698,32 @@ class _AgentNode(Node):
                 state="finished", error=f"goal finished with status {status}")
         self._flush_gripper_pending()
 
+    def _send_arm_torque(self, payload: dict) -> None:
+        enabled = bool(payload.get("enabled"))
+        try:
+            if not self._torque_client.service_is_ready():
+                self._state.finish_arm_torque(
+                    enabled, False, "torque service not available")
+                return
+            request = SetBool.Request()
+            request.data = enabled
+            future = self._torque_client.call_async(request)
+            future.add_done_callback(
+                lambda fut: self._on_arm_torque_result(enabled, fut))
+        except Exception as exc:
+            logger.exception("failed to call torque service")
+            self._state.finish_arm_torque(
+                enabled, False, f"torque service call failed: {exc}")
+
+    def _on_arm_torque_result(self, enabled: bool, future) -> None:
+        try:
+            response = future.result()
+            self._state.finish_arm_torque(
+                enabled, bool(response.success), str(response.message))
+        except Exception as exc:
+            self._state.finish_arm_torque(
+                enabled, False, f"torque service failed: {exc}")
+
     # -- initial pose ------------------------------------------------------
     def _publish_initialpose(self, payload: dict) -> None:
         try:
@@ -803,6 +833,12 @@ class RobotState:
                 "reached_goal": None,
                 "result_position": None,
                 "result_effort": None,
+                "updated_at": None,
+            },
+            "torque": {
+                "enabled": True,
+                "pending": None,
+                "error": None,
                 "updated_at": None,
             },
         }
@@ -937,11 +973,21 @@ class RobotState:
                 efforts[str(name)] = float(effort)
             except (TypeError, ValueError):
                 continue
+        now = time.monotonic()
         with self._lock:
+            prev_rx = self._arm.get("rx")
+            if prev_rx is not None and (now - prev_rx) > 2.0:
+                # Arm container restarted: active xacro boots with torque on.
+                self._arm["torque"] = {
+                    "enabled": True,
+                    "pending": None,
+                    "error": None,
+                    "updated_at": now,
+                }
             self._arm["joints"] = joints
             self._arm["efforts"] = efforts
             self._arm["stamp"] = _stamp(msg.header.stamp)
-            self._arm["rx"] = time.monotonic()
+            self._arm["rx"] = now
 
     def on_tf(self, msg: TFMessage) -> None:
         with self._lock:
@@ -1079,6 +1125,30 @@ class RobotState:
                 None if reached_goal is None else bool(reached_goal))
             gripper["updated_at"] = time.monotonic()
 
+    def request_arm_torque(self, enabled: bool) -> None:
+        now = time.monotonic()
+        with self._lock:
+            torque = self._arm["torque"]
+            torque.update({
+                "pending": bool(enabled),
+                "error": None,
+                "updated_at": now,
+            })
+        self._commands.put(("arm_torque", {"enabled": bool(enabled)}))
+
+    def finish_arm_torque(self, enabled: bool, success: bool,
+                          message: str = "") -> None:
+        now = time.monotonic()
+        with self._lock:
+            torque = self._arm["torque"]
+            torque["pending"] = None
+            torque["updated_at"] = now
+            if success:
+                torque["enabled"] = bool(enabled)
+                torque["error"] = None
+            else:
+                torque["error"] = message or "torque service failed"
+
     def request_arm_joints(self, positions: list[float]) -> None:
         self._commands.put(("arm_joints", {"positions": list(positions)}))
 
@@ -1110,6 +1180,7 @@ class RobotState:
             joints = arm.get("joints") or {}
             efforts = arm.get("efforts") or {}
             gripper = arm.get("gripper") or {}
+            torque = arm.get("torque") or {}
         age = _age(now, rx)
         fresh = rx is not None and (now - rx) < 2.0
         controller_ready = bool(arm.get("controller_ready"))
@@ -1139,6 +1210,12 @@ class RobotState:
                 "result_position": gripper.get("result_position"),
                 "result_effort": gripper.get("result_effort"),
                 "age_s": _age(now, gripper.get("updated_at")),
+            },
+            "torque": {
+                "enabled": bool(torque.get("enabled", True)),
+                "pending": torque.get("pending"),
+                "error": torque.get("error"),
+                "age_s": _age(now, torque.get("updated_at")),
             },
             "command_error": arm.get("command_error"),
             "command_age_s": _age(now, arm.get("command_updated_at")),

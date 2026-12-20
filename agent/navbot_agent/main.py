@@ -36,6 +36,7 @@ from .models import (
     ArmGripperRequest,
     ArmInfo,
     ArmJointsRequest,
+    ArmTorqueRequest,
     GoalRequest,
     MappingRequest,
     MappingStopRequest,
@@ -327,6 +328,7 @@ async def set_arm_joints(payload: ArmJointsRequest,
     arm = snapshot.get("arm") or {}
     if not arm.get("available"):
         raise HTTPException(status_code=503, detail="arm is not available")
+    _require_arm_torque(arm)
     robot.request_arm_joints(positions)
     return {"accepted": True, "positions": positions}
 
@@ -348,8 +350,38 @@ async def set_arm_gripper(payload: ArmGripperRequest,
     if not arm.get("gripper_ready"):
         raise HTTPException(
             status_code=503, detail="gripper controller is not ready")
+    _require_arm_torque(arm)
     robot.request_arm_gripper(command["position"], command["max_effort"])
     return {"accepted": True, **command}
+
+
+def _require_arm_torque(arm: dict) -> None:
+    torque = arm.get("torque") or {}
+    if torque.get("pending") is not None:
+        raise HTTPException(
+            status_code=409, detail="arm torque change is in progress")
+    if torque.get("enabled") is not True:
+        raise HTTPException(
+            status_code=409,
+            detail="arm torque is disabled; enable torque first")
+
+
+@api.post("/arm/torque", status_code=202)
+async def set_arm_torque(payload: ArmTorqueRequest,
+                         request: Request) -> dict:
+    robot: RobotState = request.app.state.robot
+    if not robot.ros_ok:
+        raise HTTPException(status_code=503, detail="ROS is not running")
+    snapshot = robot.snapshot()
+    arm = snapshot.get("arm") or {}
+    if not arm.get("available"):
+        raise HTTPException(status_code=503, detail="arm is not available")
+    torque = arm.get("torque") or {}
+    if torque.get("pending") is not None:
+        raise HTTPException(
+            status_code=409, detail="arm torque change is already in progress")
+    robot.request_arm_torque(payload.enabled)
+    return {"accepted": True, "enabled": payload.enabled, "pending": True}
 
 
 @api.get("/maps", response_model=MapsResponse)

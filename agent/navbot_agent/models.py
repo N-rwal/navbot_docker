@@ -142,6 +142,19 @@ class ArmGripperRequest(BaseModel):
     max_effort: float = 10.0
 
 
+class ArmTorqueRequest(BaseModel):
+    enabled: bool
+
+
+class ArmTorqueInfo(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    enabled: bool = True
+    pending: bool | None = None
+    error: str | None = None
+    age_s: float | None = None
+
+
 class ArmInfo(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -154,6 +167,7 @@ class ArmInfo(BaseModel):
     efforts: dict[str, float] = Field(default_factory=dict)
     limits: dict | None = None
     gripper: dict | None = None
+    torque: ArmTorqueInfo = Field(default_factory=ArmTorqueInfo)
     command_error: str | None = None
     command_age_s: float | None = None
     age_s: float | None = None

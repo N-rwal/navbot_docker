@@ -195,6 +195,7 @@ Returns arm telemetry (also embedded in `/status` `arm`):
     "result_effort": 1.0,
     "age_s": 0.5
   },
+  "torque": {"enabled": true, "pending": null, "error": null, "age_s": 0.1},
   "command_error": null,
   "command_age_s": 0.2,
   "age_s": 0.01
@@ -232,6 +233,22 @@ curl -u navbot:<pass> -H 'Content-Type: application/json' \
   -d '{"positions":[0.0,0.0,0.0,0.0]}' \
   http://10.10.0.75:8080/api/v1/arm/joints
 ```
+
+### `POST /api/v1/arm/torque`
+
+Body `{"enabled": true | false}`. Toggles torque on all five DYNAMIXEL servos
+via `/dynamixel_hardware_interface/set_dxl_torque` (SetBool). Returns
+`202 {"accepted": true, "enabled": <bool>, "pending": true}`; poll
+`GET /api/v1/arm` → `torque.enabled` / `torque.pending` / `torque.error`.
+While a change is pending or torque is disabled, `POST /arm/joints` and
+`POST /arm/gripper` return `409`.
+
+- `enabled: false` releases the arm (it will drop/collapse under gravity;
+  support it or catch it). `enabled: true` re-syncs commands to the current
+  hand-moved pose before enabling, so it holds position without snapping.
+- `torque.enabled` is tracked by the agent (the hardware `dxl_state`
+  `torque_state` field is not reliable here). An arm container restart resets
+  it to `true` (active xacro boots with torque on).
 
 ### `POST /api/v1/arm/gripper`
 

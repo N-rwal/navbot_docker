@@ -37,7 +37,9 @@ public repo — keep secrets out).
   publishes `/cmd_vel` teleop (`POST /api/v1/teleop`, TTL watchdog, rejected
   during goals/missions) and controls the arm when present
   (`GET /api/v1/arm`, `POST /api/v1/arm/joints` via the JTC topic,
-  `POST /api/v1/arm/gripper` via the GripperCommand action).
+  `POST /api/v1/arm/gripper` via the GripperCommand action, and
+  `POST /api/v1/arm/torque` via the hardware SetBool service; torque change
+  gates joint/gripper commands).
 - Full HTTP API reference: `docs/API.md` (status, teleop, arm, maps, missions,
   auth, schemas, examples). Camera streaming (go2rtc on navui CT, MSE/WebRTC
   endpoints, on-demand/no-idle-flux) is in `docs/CAMERA.md`.

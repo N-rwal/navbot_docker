@@ -119,7 +119,8 @@ system, examples, error codes): **[docs/API.md](docs/API.md)**.
 - Movement: navigation `/goal` + missions, plus direct `/teleop` velocity
   (TTL watchdog, clamped limits, rejected during goals/missions).
 - Arm: `GET /arm`, `POST /arm/joints` (streaming joint positions),
-  `POST /arm/gripper` (action; effort/load + stalled/reached_goal feedback).
+  `POST /arm/gripper` (action; effort/load + stalled/reached_goal feedback),
+  `POST /arm/torque` (enable/disable all-servo torque; disabled gates motion).
 - Status includes `teleop`, `velocity` (odom twist) and `arm` (joints, raw
   efforts, gripper state).
 
