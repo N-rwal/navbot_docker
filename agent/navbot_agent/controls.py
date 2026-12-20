@@ -23,6 +23,7 @@ DEFAULT_TELEOP_MAX_WZ = 1.0
 DEFAULT_TELEOP_TTL_MS = 500
 DEFAULT_TELEOP_MAX_TTL_MS = 2000
 MIN_TELEOP_TTL_MS = 50
+DEFAULT_GRIPPER_CRITICAL_EFFORT = 250.0
 
 
 def _env_float(name: str, default: float) -> float:
@@ -135,3 +136,66 @@ def arm_limits() -> dict:
         },
         "gripper": list(GRIPPER_LIMITS),
     }
+
+
+def signed_dynamixel_effort(value) -> float | None:
+    """Convert the uint16-wrapped DYNAMIXEL effort value to signed raw units."""
+    if value is None:
+        return None
+    try:
+        raw = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(raw):
+        return None
+    if raw > 32767.0:
+        raw -= 65536.0
+    return raw
+
+
+def gripper_critical_effort() -> float:
+    return _env_float(
+        "NAVBOT_GRIPPER_CRITICAL_EFFORT", DEFAULT_GRIPPER_CRITICAL_EFFORT)
+
+
+def gripper_block_reason(current_position, target_position,
+                         last_target, effort,
+                         critical: float | None = None) -> str | None:
+    """Return a rejection reason if a gripper command would increase strain.
+
+    Only commands that push further in the current command-error direction
+    (same direction as the last commanded target relative to the measured
+    position) are blocked once |effort| reaches the critical threshold;
+    back-off commands in the opposite direction are always allowed.
+    """
+    signed = signed_dynamixel_effort(effort)
+    if signed is None or current_position is None:
+        return None
+    try:
+        current = float(current_position)
+        target = float(target_position)
+    except (TypeError, ValueError):
+        return None
+    limit = gripper_critical_effort() if critical is None else float(critical)
+    if abs(signed) < limit:
+        return None
+    eps = 1e-4
+    if last_target is not None:
+        try:
+            last = float(last_target)
+        except (TypeError, ValueError):
+            last = None
+    else:
+        last = None
+    if last is not None and abs(last - current) > eps:
+        direction = 1.0 if last > current else -1.0
+        increasing = (target - last) * direction > eps
+    else:
+        # No known command direction: closing (decreasing position) is the
+        # direction that squeezes harder.
+        increasing = target < current - eps
+    if increasing:
+        return (
+            f"gripper effort critical ({signed:.0f} >= {limit:.0f}); "
+            "refusing command that increases effort")
+    return None

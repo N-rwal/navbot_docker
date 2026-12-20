@@ -7,6 +7,8 @@ import unittest
 
 from navbot_agent.controls import (
     clamp_teleop,
+    gripper_block_reason,
+    signed_dynamixel_effort,
     validate_arm_positions,
     validate_gripper,
 )
@@ -49,6 +51,26 @@ class ControlValidationTest(unittest.TestCase):
             validate_gripper(0.5)
         with self.assertRaises(ValueError):
             validate_gripper(0.0, 0.0)
+
+    def test_signed_dynamixel_effort(self) -> None:
+        self.assertEqual(signed_dynamixel_effort(0.0), 0.0)
+        self.assertEqual(signed_dynamixel_effort(65531.0), -5.0)
+        self.assertEqual(signed_dynamixel_effort(3.0), 3.0)
+        self.assertIsNone(signed_dynamixel_effort(None))
+
+    def test_gripper_blocks_increasing_effort_only(self) -> None:
+        # Closing direction (last target below current position); effort high.
+        reason = gripper_block_reason(
+            0.002, -0.008, -0.005, 65236.0, critical=250.0)  # signed -300
+        self.assertIsNotNone(reason)
+        # Backing off toward open is allowed.
+        self.assertIsNone(gripper_block_reason(
+            0.002, 0.004, -0.005, 65236.0, critical=250.0))
+        # Same target (hold) allowed; below threshold always allowed.
+        self.assertIsNone(gripper_block_reason(
+            0.002, -0.005, -0.005, 65236.0, critical=250.0))
+        self.assertIsNone(gripper_block_reason(
+            0.002, -0.008, -0.005, 0.0, critical=250.0))
 
 
 if __name__ == "__main__":

@@ -21,6 +21,7 @@ from .auth import auth_enabled, require_token
 from .controls import (
     arm_limits,
     clamp_teleop,
+    gripper_block_reason,
     teleop_limits,
     validate_arm_positions,
     validate_gripper,
@@ -351,6 +352,15 @@ async def set_arm_gripper(payload: ArmGripperRequest,
         raise HTTPException(
             status_code=503, detail="gripper controller is not ready")
     _require_arm_torque(arm)
+    gripper = arm.get("gripper") or {}
+    block_reason = gripper_block_reason(
+        gripper.get("position"),
+        command["position"],
+        gripper.get("target"),
+        gripper.get("effort"),
+    )
+    if block_reason:
+        raise HTTPException(status_code=409, detail=block_reason)
     robot.request_arm_gripper(command["position"], command["max_effort"])
     return {"accepted": True, **command}
 
