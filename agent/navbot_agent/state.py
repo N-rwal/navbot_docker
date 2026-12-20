@@ -594,7 +594,9 @@ class _AgentNode(Node):
                     error="arm controller is not listening")
                 return
             msg = JointTrajectory()
-            msg.header.stamp = self.get_clock().now().to_msg()
+            # Header stamp stays zero so the JTC treats time_from_start=0 as
+            # "now" (a non-zero stamp makes a zero-duration point end in the
+            # past and the controller rejects it).
             msg.joint_names = list(ARM_JOINT_NAMES)
             point = JointTrajectoryPoint()
             point.positions = [float(value) for value in positions]
