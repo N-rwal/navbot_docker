@@ -13,7 +13,21 @@ docker compose --profile nav down
 ```
 
 At boot `navbot.service` runs `docker compose --profile nav up -d` (waiting for
-NTP and serial devices first).
+NTP and serial devices first). `navbot-arm.service` runs `docker compose
+--profile arm up -d arm` only when `/dev/openmanipulator` exists; otherwise it
+logs a skip and exits 0, so a disconnected arm does not crash-loop. Install/enable
+both units from `scripts/` (adjust `User`/paths for the robot user):
+
+```bash
+sudo cp scripts/navbot.service scripts/navbot-moded.service \
+        scripts/navbot-arm.service /etc/systemd/system/
+# on radxa replace vrtb -> radxa and /home/vrtb -> /home/radxa in all three
+sudo sed -i 's/User=vrtb/User=radxa/; s/Group=vrtb/Group=radxa/; s#/home/vrtb#/home/radxa#g' \
+  /etc/systemd/system/navbot.service /etc/systemd/system/navbot-moded.service \
+  /etc/systemd/system/navbot-arm.service
+sudo systemctl daemon-reload
+sudo systemctl enable navbot.service navbot-moded.service navbot-arm.service
+```
 
 ## Build / update
 
@@ -27,6 +41,34 @@ Changing only `compose.yaml` / config / launch does not need a rebuild:
 `docker compose --profile nav up -d` recreates as needed. `config/` and `launch/`
 are bind-mounted, so edits apply on `docker compose restart <service>`. The
 first unpack after a build can take a while on slow storage — let it finish.
+
+## Auth
+
+`agent` auth is disabled when `NAVBOT_API_TOKEN`, `NAVBOT_API_USER` and
+`NAVBOT_API_PASSWORD` are all empty. Set a token (Bearer) and/or user+password
+(HTTP Basic) in `.env`; if both are configured either works. `/healthz` is
+always open. The navui nginx proxy adds the Basic `Authorization` header
+server-side so browsers/headsets do not need the credential; if you change the
+password, update that header in `/etc/nginx/sites-available/navui` on the navui
+CT and reload nginx. After editing `.env`:
+`docker compose --profile nav up -d agent`. For a browser/WebXR client calling
+the agent from another origin, set `NAVBOT_API_CORS_ORIGINS` (comma-separated).
+
+## Teleop and arm API
+
+`POST /api/v1/teleop` takes `{vx, vy, wz, ttl_ms}` (clamped to
+`NAVBOT_TELEOP_MAX_*`), accepted only when ROS is up and no goal/mission is
+active; the agent republishes `/cmd_vel` at 20 Hz and zeroes it after the TTL.
+`POST /api/v1/teleop/stop` (and `/cancel`/`/stop`) zeroes and clears teleop.
+Status includes `teleop`, `velocity` (odom twist) and `arm`. Full endpoint
+reference: `docs/API.md`.
+
+`GET /api/v1/arm` reports availability, joints, soft limits and gripper state.
+`POST /api/v1/arm/joints` takes `{positions:[j1,j2,j3,j4]}` (radians) and
+publishes a one-point `JointTrajectory` on `/arm_controller/joint_trajectory`
+(streaming-friendly for VR); `POST /api/v1/arm/gripper` takes
+`{position, max_effort}` and uses the `GripperCommand` action. Arm endpoints
+return 503 when `navbot-arm` is not running.
 
 ## Verify
 

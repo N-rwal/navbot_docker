@@ -67,7 +67,19 @@ docker compose logs -f --tail=50 arm
   and recreate:
   `docker compose --profile arm up -d --force-recreate arm`.
 - Port override: `NAVBOT_ARM_PORT` (default `/dev/openmanipulator`).
-- Not started by `navbot.service` at boot; start manually when needed.
+- Boot: `scripts/navbot-arm.service` (enabled on the host) waits briefly for
+  `/dev/openmanipulator` and starts `docker compose --profile arm up -d arm`
+  only when the USB bridge is present; otherwise it skips cleanly. Start/stop
+  manually with the compose commands above or `systemctl`.
+- HTTP API (through `navbot-agent`, full reference in `docs/API.md`):
+  `GET /api/v1/arm` returns availability, joint positions
+  (`joints`/`positions`), raw `efforts` (DYNAMIXEL Present Load), soft limits
+  and gripper state/result (`stalled`, `reached_goal`, `effort`);
+  `POST /api/v1/arm/joints` with `{"positions": [j1, j2, j3, j4]}` publishes a
+  one-point `JointTrajectory` on `/arm_controller/joint_trajectory` (for VR /
+  streaming position updates); `POST /api/v1/arm/gripper` with
+  `{"position": <m>, "max_effort": 10}` sends a `GripperCommand` action goal.
+  Requests are rejected with 503 when the arm container is not running.
 
 ## Deployment on navbot (radxa-cubie-a7s)
 
@@ -77,9 +89,10 @@ docker compose logs -f --tail=50 arm
   (Torque ON), `/joint_states` + `/dxl_state`, and clean `docker compose stop`
   (SIGINT → Torque OFF, exit 0). `/dev/openmanipulator -> ttyUSB2`,
   `latency_timer=1`.
-- Service is manual/`restart: "no"`; stopped by default. At 100 Hz it logs some
-  overrun warnings while navbot is loaded (host load ~5) — still functional;
-  lower the controller rate if it becomes an issue.
+- Service is manual/`restart: "no"`; `navbot-arm.service` enables it at boot
+  only if `dev/openmanipulator` exists. At 100 Hz it logs some overrun
+  warnings while navbot is loaded (host load ~5) — still functional; lower the
+  controller rate if it becomes an issue.
 - Future direction: Oculus Quest teleoperation (VR controller → arm commands);
   not implemented yet.
 

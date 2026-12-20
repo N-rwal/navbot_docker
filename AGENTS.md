@@ -33,7 +33,17 @@ public repo — keep secrets out).
   restart nav2.
 - `agent`: FastAPI + one rclpy node; pose from `/tf`; no `docker.sock`; modes
   inferred from ROS + the helper's mapping session marker. Runs missions as
-  sequenced `NavigateToPose` goals (pause/resume/cancel) while idle.
+  sequenced `NavigateToPose` goals (pause/resume/cancel) while idle. Also
+  publishes `/cmd_vel` teleop (`POST /api/v1/teleop`, TTL watchdog, rejected
+  during goals/missions) and controls the arm when present
+  (`GET /api/v1/arm`, `POST /api/v1/arm/joints` via the JTC topic,
+  `POST /api/v1/arm/gripper` via the GripperCommand action).
+- Full HTTP API reference: `docs/API.md` (status, teleop, arm, maps, missions,
+  auth, schemas, examples).
+- Auth: disabled when `NAVBOT_API_TOKEN` and `NAVBOT_API_USER/PASSWORD` are all
+  empty; bearer and/or HTTP Basic otherwise (either accepted if both set).
+  `/api/v1/healthz` stays open. The navui nginx proxy injects Basic credentials
+  server-side.
 - `navbot-moded`: host systemd helper (`127.0.0.1:8091`, docker group) owning
   mapping start/stop/save, map select/persist, mission save/delete, exploration,
   boot reconcile. Active map: `data/localization/active_map` (name) +
@@ -65,6 +75,14 @@ curl -s http://127.0.0.1:8091/healthz
 sudo systemctl restart navbot
 docker compose --profile nav down
 
+# teleop / arm (authenticate with -u user:pass or Authorization: Bearer <token>)
+curl -s -u navbot:PASS -H 'Content-Type: application/json' \
+  -d '{"vx":0.1,"vy":0,"wz":0,"ttl_ms":500}' http://127.0.0.1:8080/api/v1/teleop
+curl -s -u navbot:PASS -XPOST http://127.0.0.1:8080/api/v1/teleop/stop
+curl -s -u navbot:PASS http://127.0.0.1:8080/api/v1/arm
+curl -s -u navbot:PASS -H 'Content-Type: application/json' \
+  -d '{"positions":[0.0,0.0,0.0,0.0]}' http://127.0.0.1:8080/api/v1/arm/joints
+
 # modes via the helper (the agent proxies these on /api/v1)
 curl -s -XPOST -d '{"name":"maps/layer1"}' http://127.0.0.1:8091/maps/select
 curl -s -XPOST http://127.0.0.1:8091/exploration/start
@@ -89,6 +107,8 @@ curl -s -XPOST http://127.0.0.1:8080/api/v1/missions/<name>/cancel
   `navbot:jazzy`; clones pinned ROBOTIS jazzy packages at build time and copies
   the local xacros in `arm/`). Profile `arm`, manual start, `restart: "no"`.
 - `docker compose build arm && docker compose --profile arm up -d arm`.
+  Install `scripts/navbot-arm.service` (adjust user/paths) and enable it for
+  conditional boot start when `/dev/openmanipulator` exists.
   Stop with `docker compose --profile arm stop arm` (service uses
   `stop_signal: SIGINT` so Torque OFF is written).
 - Default active xacro enables torque and holds pose; passive mode via

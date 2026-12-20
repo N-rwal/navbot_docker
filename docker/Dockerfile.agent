@@ -1,4 +1,5 @@
-# Read-only navbot HTTP agent. Kept separate from navbot:jazzy so adding the
+# Navbot HTTP agent (status, maps, goals, teleop, arm). Kept separate from
+# navbot:jazzy so adding the
 # API does not require rebuilding the ROS workspace (colcon) image.
 FROM navbot:jazzy
 
