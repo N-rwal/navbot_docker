@@ -254,6 +254,11 @@ curl -u navbot:<pass> -H 'Content-Type: application/json' \
 | `GET /api/v1/system/info` | hostname, uptime, kernel, time, agent version |
 | `POST /api/v1/system/shutdown` | shutdown host (`202`); blocked during active goal/mission/mapping/map load |
 
+## Camera stream
+
+The camera is not served by the robot agent; see `docs/CAMERA.md` for the
+navui CT go2rtc endpoints (MSE/WebRTC) and on-demand behavior.
+
 ## Common status codes
 
 | Code | Meaning |

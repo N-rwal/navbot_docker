@@ -126,6 +126,13 @@ system, examples, error codes): **[docs/API.md](docs/API.md)**.
 `navbot-moded` (host, `127.0.0.1:8091`) allowlists mission save/delete so the
 agent (data mount read-only) never needs Docker access.
 
+## Camera streaming
+
+Camera video is served by go2rtc on the navui CT (`10.10.0.50`) and fetched
+from there by navui/headsets (on-demand, MSE or WebRTC), not directly from the
+robot. See [docs/CAMERA.md](docs/CAMERA.md) for architecture, endpoints,
+go2rtc/nginx config and on-demand behavior.
+
 ## Configuration
 
 | Path | Purpose |
@@ -136,7 +143,7 @@ agent (data mount read-only) never needs Docker access.
 | `src/navbot_goal_bridge/`, `src/stm32_omni_driver/`, `src/imu_ros2_device/`, `src/ld06/` | ROS nodes/drivers |
 | `agent/navbot_agent/` | HTTP API + PGM previews |
 | `scripts/navbot-moded.py`, `scripts/navbot.service`, `scripts/navbot-moded.service`, `scripts/navbot-arm.service` | host helper + boot units |
-| `docs/` | `OPERATIONS.md`, `TROUBLESHOOTING.md` |
+| `docs/` | `API.md`, `CAMERA.md`, `ARM.md`, `OPERATIONS.md`, `TROUBLESHOOTING.md` |
 
 Mode switches are env-driven (set by `navbot-moded`): `NAVBOT_SLAM`,
 `NAVBOT_STATIC_MAP`, `NAVBOT_MAP_YAML`, `NAVBOT_USE_EKF`.
