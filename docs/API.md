@@ -257,7 +257,7 @@ range `-0.011..0.02` m (closed ≈ `-0.010`). Sends a `GripperCommand` action go
 to `/gripper_controller/gripper_cmd`; a newer request preempts the active goal.
 Result fields update `arm.gripper.stalled`, `reached_goal`, `result_position`,
 `result_effort`. If the measured signed gripper effort reaches
-`NAVBOT_GRIPPER_CRITICAL_EFFORT` (default `250` raw Present Load), commands
+`NAVBOT_GRIPPER_CRITICAL_EFFORT` (default `225` raw Present Load), commands
 that push further in the current direction are rejected with `409`; back-off
 commands (toward open) are still allowed.
 
