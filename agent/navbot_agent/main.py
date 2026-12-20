@@ -18,6 +18,13 @@ from fastapi.responses import Response
 
 from . import __version__, moded
 from .auth import auth_enabled, require_token
+from .controls import (
+    arm_limits,
+    clamp_teleop,
+    teleop_limits,
+    validate_arm_positions,
+    validate_gripper,
+)
 from .maps import MapError, MapIndex, occupancy_to_png
 from .missions import (
     MISSION_NAME_RE,
@@ -26,6 +33,9 @@ from .missions import (
     validate_waypoints,
 )
 from .models import (
+    ArmGripperRequest,
+    ArmInfo,
+    ArmJointsRequest,
     GoalRequest,
     MappingRequest,
     MappingStopRequest,
@@ -40,6 +50,7 @@ from .models import (
     PoseRequest,
     StatusResponse,
     SystemInfo,
+    TeleopRequest,
 )
 from .state import RobotState
 
@@ -93,8 +104,11 @@ if _origins:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=_origins,
-        allow_methods=["GET"],
-        allow_headers=["Authorization", "Accept", "If-None-Match"],
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        allow_headers=[
+            "Authorization", "Accept", "Content-Type", "If-None-Match"],
+        expose_headers=["ETag"],
     )
 
 
@@ -116,6 +130,8 @@ async def status(request: Request) -> dict:
     snapshot["auth_enabled"] = auth_enabled()
     snapshot["agent_version"] = __version__
     snapshot["uptime_s"] = round(time.monotonic() - START, 3)
+    snapshot.setdefault("teleop", {})["limits"] = teleop_limits()
+    snapshot.setdefault("arm", {})["limits"] = arm_limits()
     if snapshot.get("map") is not None:
         snapshot["map"]["name"] = request.app.state.maps.match_active(
             snapshot["map"])
@@ -226,6 +242,9 @@ async def set_goal(goal: GoalRequest, request: Request) -> dict:
             goal.x, goal.y, snapshot["map"]):
         raise HTTPException(
             status_code=400, detail="goal is outside the active map")
+    if (snapshot.get("teleop") or {}).get("active"):
+        raise HTTPException(
+            status_code=409, detail="stop teleop before setting a goal")
 
     goal_id = uuid.uuid4().hex[:12]
     robot.request_goal(goal.x, goal.y, goal.yaw, goal.frame or "map", goal_id)
@@ -238,13 +257,99 @@ async def cancel_goal(request: Request) -> dict:
     robot: RobotState = request.app.state.robot
     if not robot.ros_ok:
         raise HTTPException(status_code=503, detail="ROS is not running")
+    robot.request_teleop_stop()
     snapshot = robot.snapshot()
     if (snapshot.get("mission") or {}).get("active"):
         robot.request_mission_cancel(
             (snapshot.get("mission") or {}).get("name"))
-        return {"cancel_requested": True, "mission": True}
+        return {"cancel_requested": True, "mission": True,
+                "teleop_stopped": True}
     robot.request_cancel()
-    return {"cancel_requested": True}
+    return {"cancel_requested": True, "teleop_stopped": True}
+
+
+@api.post("/teleop", status_code=202)
+async def set_teleop(payload: TeleopRequest, request: Request) -> dict:
+    robot: RobotState = request.app.state.robot
+    if not robot.ros_ok:
+        raise HTTPException(status_code=503, detail="ROS is not running")
+    snapshot = robot.snapshot()
+    if (snapshot.get("goal") or {}).get("active") or \
+            (snapshot.get("mission") or {}).get("active"):
+        raise HTTPException(
+            status_code=409,
+            detail="cancel the active goal or mission before teleop")
+    try:
+        cmd = clamp_teleop(
+            payload.vx, payload.vy, payload.wz, payload.ttl_ms)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    robot.request_teleop(
+        cmd["vx"], cmd["vy"], cmd["wz"], cmd["ttl_ms"] / 1000.0)
+    return {
+        "accepted": True,
+        "vx": cmd["vx"],
+        "vy": cmd["vy"],
+        "wz": cmd["wz"],
+        "ttl_ms": cmd["ttl_ms"],
+        "clamped": cmd["clamped"],
+    }
+
+
+@api.post("/teleop/stop", status_code=202)
+async def stop_teleop(request: Request) -> dict:
+    robot: RobotState = request.app.state.robot
+    if not robot.ros_ok:
+        raise HTTPException(status_code=503, detail="ROS is not running")
+    robot.request_teleop_stop()
+    return {"stopped": True}
+
+
+@api.get("/arm", response_model=ArmInfo)
+async def arm_status(request: Request) -> dict:
+    snapshot = request.app.state.robot.snapshot()
+    arm = dict(snapshot.get("arm") or {})
+    arm["limits"] = arm_limits()
+    return arm
+
+
+@api.post("/arm/joints", status_code=202)
+async def set_arm_joints(payload: ArmJointsRequest,
+                         request: Request) -> dict:
+    robot: RobotState = request.app.state.robot
+    if not robot.ros_ok:
+        raise HTTPException(status_code=503, detail="ROS is not running")
+    try:
+        positions = validate_arm_positions(payload.positions)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    snapshot = robot.snapshot()
+    arm = snapshot.get("arm") or {}
+    if not arm.get("available"):
+        raise HTTPException(status_code=503, detail="arm is not available")
+    robot.request_arm_joints(positions)
+    return {"accepted": True, "positions": positions}
+
+
+@api.post("/arm/gripper", status_code=202)
+async def set_arm_gripper(payload: ArmGripperRequest,
+                          request: Request) -> dict:
+    robot: RobotState = request.app.state.robot
+    if not robot.ros_ok:
+        raise HTTPException(status_code=503, detail="ROS is not running")
+    try:
+        command = validate_gripper(payload.position, payload.max_effort)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    snapshot = robot.snapshot()
+    arm = snapshot.get("arm") or {}
+    if not arm.get("available"):
+        raise HTTPException(status_code=503, detail="arm is not available")
+    if not arm.get("gripper_ready"):
+        raise HTTPException(
+            status_code=503, detail="gripper controller is not ready")
+    robot.request_arm_gripper(command["position"], command["max_effort"])
+    return {"accepted": True, **command}
 
 
 @api.get("/maps", response_model=MapsResponse)
@@ -484,6 +589,9 @@ async def execute_mission(name: str, request: Request,
         raise HTTPException(
             status_code=409,
             detail="a goal is already active; cancel it first")
+    if (snapshot.get("teleop") or {}).get("active"):
+        raise HTTPException(
+            status_code=409, detail="stop teleop before executing a mission")
     maps_index: MapIndex = request.app.state.maps
     active_name = maps_index.match_active(snapshot.get("map"))
     if active_name is None:

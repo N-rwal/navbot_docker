@@ -19,6 +19,7 @@ STM32 omni base, lidar ICP odometry, nav2, and RTAB-Map for SLAM/mapping.
 | `navigation` | nav2 controller/planner/behavior/BT/smoother + `goal_pose_bridge` (`static_map:=false`, always on) |
 | `agent` | FastAPI HTTP API on `:8080` (`navbot-agent` image) |
 | `mapping` | profile `mapping`: RTAB-Map mapping session container |
+| `arm` | profile `arm`: OpenManipulator-X ros2_control via FT232H (`/dev/openmanipulator`), optional/on-demand |
 
 `navbot-moded` (host, `127.0.0.1:8091`) allowlists mapping start/stop/save, map
 select/persist, exploration start/stop, and the boot-mode reconcile. The agent
@@ -41,7 +42,8 @@ privileged and bind-mounts `/dev` so the udev symlinks are visible.
 
 - Docker Engine + Compose v2 (aarch64 Linux).
 - Device symlinks (once): `./scripts/install_udev.sh` → `/dev/mylidar` (LD06,
-  CP210x), `/dev/myimu` (IMU, CH340); STM32 at `/dev/ttyACM0`.
+  CP210x), `/dev/myimu` (IMU, CH340), `/dev/openmanipulator` (FT232H arm);
+  STM32 at `/dev/ttyACM0`.
 - Image `navbot:jazzy` (~1.4 GB).
 
 ## Quick start
@@ -80,42 +82,49 @@ Config/launch are bind-mounted over the image, so edits apply on
 | `/dev/mylidar` | LD06 lidar (CP210x `10c4:ea60`) |
 | `/dev/myimu` | Yahboom IMU (CH340 `1a86:7523`) |
 | `/dev/ttyACM0` | STM32 motor controller |
+| `/dev/openmanipulator` | OpenManipulator-X DYNAMIXEL bus (FT232H `0403:6014`) |
+
+## Robot arm (profile `arm`)
+
+Optional OpenManipulator-X service. Build/start on demand:
+
+```bash
+docker compose build arm
+docker compose --profile arm up -d arm
+docker compose logs -f --tail=50 arm
+docker compose --profile arm stop arm
+```
+
+`navbot-arm.service` starts it at boot only when `/dev/openmanipulator` exists
+(the FT232H bridge is present); otherwise it skips cleanly. It is also exposed
+through the agent API (`GET /api/v1/arm`, `POST /api/v1/arm/joints`,
+`POST /api/v1/arm/gripper`).
+
+Defaults to the active xacro (torque enabled, holds present pose, no RViz).
+Set `NAVBOT_ARM_CONTROL_TYPE=open_manipulator_x_position_local_passive` in
+`.env` for torque off. See [docs/ARM.md](docs/ARM.md) for calibration,
+headless actions/teleop and shutdown notes.
 
 ## HTTP API (port 8080)
 
-| Endpoint | Description |
-|---|---|
-| `GET /api/v1/healthz` | liveness (no auth) |
-| `GET /api/v1/status` | mode, `nav2_active`, `localized`, pose, map, topic/TF ages, goal/map_load state |
-| `GET /api/v1/pose` | map pose (TF-composed) |
-| `GET /api/v1/maps` | map metadata + preview URL (`db`, `expandable`) |
-| `GET /api/v1/maps/{name}/preview.png` | cached PGM→PNG preview |
-| `POST /api/v1/maps/{name}/load` | select a map (hot-loads when static; swaps the backend otherwise) |
-| `DELETE /api/v1/maps/{name}` | delete a non-active map |
-| `POST /api/v1/goal` | `{x,y,yaw,frame}`; requires navigation, localized, idle |
-| `POST /api/v1/cancel` (`/stop`) | cancel the active goal |
-| `POST /api/v1/initialpose` | `{x,y,yaw}` → `/initialpose` |
-| `GET /api/v1/map/live.png` | live `/map` as PNG |
-| `GET /api/v1/mapping` | helper session/status + `active_map` |
-| `POST /api/v1/mapping/start` | `{name, expand}` |
-| `POST /api/v1/mapping/stop` | save the map, mark it active, return to static |
-| `POST /api/v1/exploration/start`, `/stop` | RTAB-Map exploration ↔ static |
-| `GET /api/v1/missions` | list missions (bound map + waypoints) |
-| `GET/PUT/DELETE /api/v1/missions/{name}` | read/create/update/delete a mission |
-| `POST /api/v1/missions/{name}/execute` | run waypoints in order (requires active map + localized) |
-| `POST /api/v1/missions/{name}/pause`, `/resume`, `/cancel` | mission control |
-| `POST /api/v1/missions/{name}/loop` | toggle/loop active mission (`{"loop": true/false}` or omit to toggle) |
-| `GET /openapi.json`, `/docs` | OpenAPI schema/docs |
+Full endpoint reference (auth, status, teleop, goals/missions, maps, arm,
+system, examples, error codes): **[docs/API.md](docs/API.md)**.
 
-`mode` is `navigation`, `mapping` (helper session marker), `idle` or `unknown`.
-Missions are stored as `<maps_root>/missions/<name>.json` with an ordered list
-of `{x, y, yaw}` waypoints and a bound saved map; execute requires that map to
-be active. Status includes `mission` state/index.
-Auth is off unless `NAVBOT_API_TOKEN` is set in `.env` (gitignored); see
-`.env.example`.
+- `navbot-agent` FastAPI server: `/api/v1/*`; health at `/api/v1/healthz`
+  (always open). OpenAPI at `/openapi.json` and `/docs`.
+- Auth: HTTP Basic (`NAVBOT_API_USER` + `NAVBOT_API_PASSWORD`) and/or Bearer
+  (`NAVBOT_API_TOKEN`) in `.env`; disabled when all are empty. The navui nginx
+  proxy injects Basic credentials server-side. Set `NAVBOT_API_CORS_ORIGINS`
+  for browser/WebXR clients on another origin.
+- Movement: navigation `/goal` + missions, plus direct `/teleop` velocity
+  (TTL watchdog, clamped limits, rejected during goals/missions).
+- Arm: `GET /arm`, `POST /arm/joints` (streaming joint positions),
+  `POST /arm/gripper` (action; effort/load + stalled/reached_goal feedback).
+- Status includes `teleop`, `velocity` (odom twist) and `arm` (joints, raw
+  efforts, gripper state).
 
-`navbot-moded` (host, `127.0.0.1:8091`) also allowlists mission save/delete so
-the agent (data mount read-only) never needs Docker access.
+`navbot-moded` (host, `127.0.0.1:8091`) allowlists mission save/delete so the
+agent (data mount read-only) never needs Docker access.
 
 ## Configuration
 
@@ -126,7 +135,7 @@ the agent (data mount read-only) never needs Docker access.
 | `src/navbot_docker_bringup/config/` | `motor_params.yaml`, `imu_filter_param.yaml`, `ekf.yaml`, `nav2_params.yaml` |
 | `src/navbot_goal_bridge/`, `src/stm32_omni_driver/`, `src/imu_ros2_device/`, `src/ld06/` | ROS nodes/drivers |
 | `agent/navbot_agent/` | HTTP API + PGM previews |
-| `scripts/navbot-moded.py`, `scripts/navbot.service`, `scripts/navbot-moded.service` | host helper + boot units |
+| `scripts/navbot-moded.py`, `scripts/navbot.service`, `scripts/navbot-moded.service`, `scripts/navbot-arm.service` | host helper + boot units |
 | `docs/` | `OPERATIONS.md`, `TROUBLESHOOTING.md` |
 
 Mode switches are env-driven (set by `navbot-moded`): `NAVBOT_SLAM`,

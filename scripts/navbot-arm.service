@@ -1,0 +1,21 @@
+[Unit]
+Description=Navbot arm container (OpenManipulator-X, started only if USB bridge present)
+Requires=docker.service
+After=docker.service navbot.service
+Wants=navbot.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=vrtb
+Group=vrtb
+SupplementaryGroups=docker
+WorkingDirectory=/home/vrtb/navbot_docker
+# Give udev a moment to create the symlink if the FT232H enumerates late.
+ExecStartPre=/bin/bash -c 'for i in $(seq 1 20); do [ -e /dev/openmanipulator ] && exit 0; sleep 1; done; exit 0'
+ExecStart=/bin/bash -c 'if [ -e /dev/openmanipulator ]; then exec /usr/bin/docker compose --profile arm up -d arm; else echo "navbot-arm: /dev/openmanipulator not present, skipping" >&2; fi'
+ExecStop=/usr/bin/docker compose --profile arm stop arm
+TimeoutStartSec=180
+
+[Install]
+WantedBy=multi-user.target

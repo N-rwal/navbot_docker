@@ -18,6 +18,7 @@ import threading
 import time
 
 from action_msgs.msg import GoalStatus
+from control_msgs.action import GripperCommand
 from geometry_msgs.msg import PoseWithCovarianceStamped, Twist
 from nav2_msgs.action import NavigateToPose
 from nav2_msgs.srv import LoadMap
@@ -30,9 +31,12 @@ from rclpy.qos import (
     QoSProfile,
     ReliabilityPolicy,
 )
-from sensor_msgs.msg import LaserScan
+from sensor_msgs.msg import JointState, LaserScan
 from std_srvs.srv import Trigger
 from tf2_msgs.msg import TFMessage
+from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
+
+from .controls import ARM_JOINT_NAMES, GRIPPER_JOINT
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +75,8 @@ class _AgentNode(Node):
         self._map_load_since = 0.0
         self._mission: dict | None = None
         self._mission_goal = False
+        self._gripper_handle = None
+        self._gripper_pending: dict | None = None
 
         map_qos = QoSProfile(
             history=HistoryPolicy.KEEP_LAST,
@@ -111,8 +117,16 @@ class _AgentNode(Node):
         self._cmd_vel_pub = self.create_publisher(Twist, "/cmd_vel", 10)
         self._initialpose_pub = self.create_publisher(
             PoseWithCovarianceStamped, "/initialpose", 10)
+        self._arm_traj_pub = self.create_publisher(
+            JointTrajectory, "/arm_controller/joint_trajectory", 10)
+        self.create_subscription(
+            JointState, "/joint_states", state.on_joint_state, 10)
+        self._gripper_client = ActionClient(
+            self, GripperCommand, "/gripper_controller/gripper_cmd")
         self.create_timer(0.05, self._process_commands)
+        self.create_timer(0.05, self._teleop_tick)
         self.create_timer(0.1, self._watchdog)
+        self.create_timer(1.0, self._poll_arm)
 
         if enable_tf:
             # Lightweight TF health: watch /tf and keep the stamps of the two
@@ -130,6 +144,33 @@ class _AgentNode(Node):
     def map_server_ready(self) -> bool:
         """True when the nav2 map_server load service is available (static)."""
         return self._load_map_client.service_is_ready()
+
+    def _teleop_tick(self) -> None:
+        try:
+            publish, vx, vy, wz = self._state.teleop_command(time.monotonic())
+            if not publish:
+                return
+            msg = Twist()
+            msg.linear.x = float(vx)
+            msg.linear.y = float(vy)
+            msg.linear.z = 0.0
+            msg.angular.x = 0.0
+            msg.angular.y = 0.0
+            msg.angular.z = float(wz)
+            self._cmd_vel_pub.publish(msg)
+        except Exception:
+            logger.debug("teleop tick failed", exc_info=True)
+
+    def _poll_arm(self) -> None:
+        try:
+            controller_ready = self._arm_traj_pub.get_subscription_count() > 0
+        except Exception:
+            controller_ready = False
+        try:
+            gripper_ready = self._gripper_client.server_is_ready()
+        except Exception:
+            gripper_ready = False
+        self._state.set_arm_ready(controller_ready, gripper_ready)
 
     def _poll_publishers(self) -> None:
         try:
@@ -198,6 +239,10 @@ class _AgentNode(Node):
                 self._cancel_mission()
             elif kind == "mission_loop":
                 self._set_mission_loop(payload)
+            elif kind == "arm_joints":
+                self._publish_arm_joints(payload)
+            elif kind == "arm_gripper":
+                self._send_arm_gripper(payload)
 
     def _send_goal(self, payload: dict) -> None:
         if self._sending or self._active_handle is not None:
@@ -540,6 +585,113 @@ class _AgentNode(Node):
                 state="failed", error=f"map_server result {result}")
 
 
+    # -- arm ---------------------------------------------------------------
+    def _publish_arm_joints(self, payload: dict) -> None:
+        positions = list(payload.get("positions") or [])
+        try:
+            if self._arm_traj_pub.get_subscription_count() <= 0:
+                self._state.set_arm_command(
+                    error="arm controller is not listening")
+                return
+            msg = JointTrajectory()
+            msg.header.stamp = self.get_clock().now().to_msg()
+            msg.joint_names = list(ARM_JOINT_NAMES)
+            point = JointTrajectoryPoint()
+            point.positions = [float(value) for value in positions]
+            point.time_from_start.sec = 0
+            point.time_from_start.nanosec = 0
+            msg.points.append(point)
+            self._arm_traj_pub.publish(msg)
+            self._state.set_arm_command(error=None)
+        except Exception as exc:
+            logger.exception("failed to publish arm trajectory")
+            self._state.set_arm_command(error=f"publish failed: {exc}")
+
+    def _send_arm_gripper(self, payload: dict) -> None:
+        if self._gripper_handle is not None:
+            self._gripper_pending = payload
+            try:
+                self._gripper_handle.cancel_goal_async()
+            except Exception:
+                logger.debug("gripper cancel failed", exc_info=True)
+            return
+        self._send_arm_gripper_now(payload)
+
+    def _send_arm_gripper_now(self, payload: dict) -> None:
+        try:
+            if not self._gripper_client.server_is_ready():
+                self._state.set_gripper(
+                    state="rejected", position=payload.get("position"),
+                    error="gripper action server not ready")
+                return
+            goal = GripperCommand.Goal()
+            goal.command.position = float(payload["position"])
+            goal.command.max_effort = float(payload.get("max_effort", 10.0))
+            self._state.set_gripper(
+                state="sending", position=goal.command.position, error=None)
+            future = self._gripper_client.send_goal_async(goal)
+            future.add_done_callback(self._on_gripper_goal_response)
+        except Exception as exc:
+            logger.exception("failed to send gripper goal")
+            self._state.set_gripper(
+                state="rejected", position=payload.get("position"),
+                error=f"send failed: {exc}")
+            self._flush_gripper_pending()
+
+    def _flush_gripper_pending(self) -> None:
+        if self._gripper_pending is not None:
+            payload = self._gripper_pending
+            self._gripper_pending = None
+            self._send_arm_gripper_now(payload)
+
+    def _on_gripper_goal_response(self, future) -> None:
+        try:
+            handle = future.result()
+        except Exception as exc:
+            self._gripper_handle = None
+            self._state.set_gripper(
+                state="failed", error=f"goal response failed: {exc}")
+            self._flush_gripper_pending()
+            return
+        if not handle.accepted:
+            self._gripper_handle = None
+            self._state.set_gripper(
+                state="rejected", error="gripper controller rejected the goal")
+            self._flush_gripper_pending()
+            return
+        self._gripper_handle = handle
+        self._state.set_gripper(state="active", error=None)
+        handle.get_result_async().add_done_callback(self._on_gripper_result)
+
+    def _on_gripper_result(self, future) -> None:
+        self._gripper_handle = None
+        try:
+            wrapped = future.result()
+            status = int(wrapped.status)
+        except Exception as exc:
+            self._state.set_gripper(
+                state="failed", error=f"result failed: {exc}")
+            self._flush_gripper_pending()
+            return
+        result = getattr(wrapped, "result", None)
+        if result is not None:
+            self._state.set_gripper_result(
+                position=getattr(result, "position", None),
+                effort=getattr(result, "effort", None),
+                stalled=getattr(result, "stalled", None),
+                reached_goal=getattr(result, "reached_goal", None))
+        if status == GoalStatus.STATUS_SUCCEEDED:
+            self._state.set_gripper(state="succeeded", error=None)
+        elif status == GoalStatus.STATUS_CANCELED:
+            self._state.set_gripper(state="canceled", error=None)
+        elif status == GoalStatus.STATUS_ABORTED:
+            self._state.set_gripper(
+                state="failed", error="gripper controller aborted the goal")
+        else:
+            self._state.set_gripper(
+                state="finished", error=f"goal finished with status {status}")
+        self._flush_gripper_pending()
+
     # -- initial pose ------------------------------------------------------
     def _publish_initialpose(self, payload: dict) -> None:
         try:
@@ -615,6 +767,42 @@ class RobotState:
             "distance_remaining": None,
             "error": None,
             "updated_at": None,
+        }
+        self._odom_twist: dict = {
+            "vx": 0.0,
+            "vy": 0.0,
+            "wz": 0.0,
+            "updated_at": None,
+        }
+        self._teleop: dict = {
+            "vx": 0.0,
+            "vy": 0.0,
+            "wz": 0.0,
+            "active": False,
+            "expires_at": None,
+            "updated_at": None,
+            "zero_until": 0.0,
+        }
+        self._arm: dict = {
+            "joints": {},
+            "efforts": {},
+            "stamp": None,
+            "rx": None,
+            "controller_ready": False,
+            "gripper_ready": False,
+            "command_error": None,
+            "command_updated_at": None,
+            "gripper": {
+                "state": "idle",
+                "position": None,
+                "target": None,
+                "error": None,
+                "stalled": None,
+                "reached_goal": None,
+                "result_position": None,
+                "result_effort": None,
+                "updated_at": None,
+            },
         }
 
         self._node: _AgentNode | None = None
@@ -723,9 +911,35 @@ class RobotState:
         with self._lock:
             self._scan_rx = time.monotonic()
 
-    def on_odom(self, _msg: Odometry) -> None:
+    def on_odom(self, msg: Odometry) -> None:
         with self._lock:
             self._odom_rx = time.monotonic()
+            twist = msg.twist.twist
+            self._odom_twist = {
+                "vx": float(twist.linear.x),
+                "vy": float(twist.linear.y),
+                "wz": float(twist.angular.z),
+                "updated_at": time.monotonic(),
+            }
+
+    def on_joint_state(self, msg: JointState) -> None:
+        joints = {}
+        for name, position in zip(msg.name, msg.position):
+            try:
+                joints[str(name)] = float(position)
+            except (TypeError, ValueError):
+                continue
+        efforts = {}
+        for name, effort in zip(msg.name, msg.effort):
+            try:
+                efforts[str(name)] = float(effort)
+            except (TypeError, ValueError):
+                continue
+        with self._lock:
+            self._arm["joints"] = joints
+            self._arm["efforts"] = efforts
+            self._arm["stamp"] = _stamp(msg.header.stamp)
+            self._arm["rx"] = time.monotonic()
 
     def on_tf(self, msg: TFMessage) -> None:
         with self._lock:
@@ -757,11 +971,184 @@ class RobotState:
             self._nav2_active = active
             self._nav2_rx = time.monotonic()
 
+    # -- teleop ------------------------------------------------------------
+    def request_teleop(self, vx: float, vy: float, wz: float,
+                       ttl_s: float) -> None:
+        now = time.monotonic()
+        with self._lock:
+            self._teleop.update({
+                "vx": float(vx),
+                "vy": float(vy),
+                "wz": float(wz),
+                "active": True,
+                "expires_at": now + max(0.05, float(ttl_s)),
+                "updated_at": now,
+                "zero_until": 0.0,
+            })
+
+    def request_teleop_stop(self) -> None:
+        now = time.monotonic()
+        with self._lock:
+            self._clear_teleop_locked(now)
+
+    def _clear_teleop_locked(self, now: float) -> None:
+        was_active = bool(self._teleop.get("active"))
+        self._teleop.update({
+            "vx": 0.0,
+            "vy": 0.0,
+            "wz": 0.0,
+            "active": False,
+            "expires_at": None,
+        })
+        if was_active:
+            self._teleop["updated_at"] = now
+            self._teleop["zero_until"] = max(
+                float(self._teleop.get("zero_until") or 0.0), now + 1.0)
+
+    def teleop_command(self, now: float) -> tuple[bool, float, float, float]:
+        with self._lock:
+            teleop = self._teleop
+            expires_at = teleop.get("expires_at")
+            if teleop.get("active") and expires_at is not None \
+                    and now < float(expires_at):
+                return True, float(teleop["vx"]), float(teleop["vy"]), \
+                    float(teleop["wz"])
+            if teleop.get("active"):
+                self._clear_teleop_locked(now)
+            if now < float(teleop.get("zero_until") or 0.0):
+                return True, 0.0, 0.0, 0.0
+            return False, 0.0, 0.0, 0.0
+
+    def teleop_snapshot(self) -> dict:
+        now = time.monotonic()
+        with self._lock:
+            teleop = copy.deepcopy(self._teleop)
+        expires_at = teleop.get("expires_at")
+        active = bool(
+            teleop.get("active") and expires_at is not None
+            and now < float(expires_at))
+        data = {
+            "active": active,
+            "vx": teleop["vx"] if active else 0.0,
+            "vy": teleop["vy"] if active else 0.0,
+            "wz": teleop["wz"] if active else 0.0,
+            "age_s": _age(now, teleop.get("updated_at")),
+            "expires_in_s": (
+                round(max(0.0, float(expires_at) - now), 3)
+                if active else None),
+        }
+        return data
+
+    # -- arm ---------------------------------------------------------------
+    def set_arm_ready(self, controller_ready: bool,
+                      gripper_ready: bool) -> None:
+        with self._lock:
+            self._arm["controller_ready"] = bool(controller_ready)
+            self._arm["gripper_ready"] = bool(gripper_ready)
+
+    def set_arm_command(self, error: str | None = None) -> None:
+        with self._lock:
+            self._arm["command_error"] = error
+            self._arm["command_updated_at"] = time.monotonic()
+
+    def set_gripper(self, state: str, position: float | None = None,
+                    error: str | None = None) -> None:
+        with self._lock:
+            gripper = self._arm["gripper"]
+            gripper["state"] = state
+            if position is not None:
+                gripper["target"] = float(position)
+            gripper["error"] = error
+            gripper["updated_at"] = time.monotonic()
+
+    def set_gripper_result(self, position: float | None = None,
+                           effort: float | None = None,
+                           stalled: bool | None = None,
+                           reached_goal: bool | None = None) -> None:
+        with self._lock:
+            gripper = self._arm["gripper"]
+            gripper["result_position"] = (
+                None if position is None else float(position))
+            gripper["result_effort"] = (
+                None if effort is None else float(effort))
+            gripper["stalled"] = (
+                None if stalled is None else bool(stalled))
+            gripper["reached_goal"] = (
+                None if reached_goal is None else bool(reached_goal))
+            gripper["updated_at"] = time.monotonic()
+
+    def request_arm_joints(self, positions: list[float]) -> None:
+        self._commands.put(("arm_joints", {"positions": list(positions)}))
+
+    def request_arm_gripper(self, position: float,
+                            max_effort: float) -> None:
+        now = time.monotonic()
+        with self._lock:
+            gripper = self._arm["gripper"]
+            gripper.update({
+                "state": "queued",
+                "target": float(position),
+                "error": None,
+                "stalled": None,
+                "reached_goal": None,
+                "result_position": None,
+                "result_effort": None,
+                "updated_at": now,
+            })
+        self._commands.put(("arm_gripper", {
+            "position": float(position),
+            "max_effort": float(max_effort),
+        }))
+
+    def arm_snapshot(self, limits: dict | None = None) -> dict:
+        now = time.monotonic()
+        with self._lock:
+            arm = copy.deepcopy(self._arm)
+            rx = arm.get("rx")
+            joints = arm.get("joints") or {}
+            efforts = arm.get("efforts") or {}
+            gripper = arm.get("gripper") or {}
+        age = _age(now, rx)
+        fresh = rx is not None and (now - rx) < 2.0
+        controller_ready = bool(arm.get("controller_ready"))
+        gripper_ready = bool(arm.get("gripper_ready"))
+        available = controller_ready and fresh
+        positions = [joints.get(name) for name in ARM_JOINT_NAMES]
+        gripper_position = joints.get(GRIPPER_JOINT, gripper.get("position"))
+        return {
+            "available": available,
+            "controller_ready": controller_ready,
+            "gripper_ready": gripper_ready,
+            "joint_names": list(ARM_JOINT_NAMES),
+            "positions": positions,
+            "joints": {name: float(value) for name, value in joints.items()},
+            "efforts": {
+                name: float(value) for name, value in efforts.items()
+            },
+            "limits": limits,
+            "gripper": {
+                "position": gripper_position,
+                "effort": efforts.get(GRIPPER_JOINT),
+                "state": gripper.get("state", "idle"),
+                "target": gripper.get("target"),
+                "error": gripper.get("error"),
+                "stalled": gripper.get("stalled"),
+                "reached_goal": gripper.get("reached_goal"),
+                "result_position": gripper.get("result_position"),
+                "result_effort": gripper.get("result_effort"),
+                "age_s": _age(now, gripper.get("updated_at")),
+            },
+            "command_error": arm.get("command_error"),
+            "command_age_s": _age(now, arm.get("command_updated_at")),
+            "age_s": age,
+        }
+
     # -- goal commands -----------------------------------------------------
     def request_goal(self, x: float, y: float, yaw: float,
                      frame: str, goal_id: str) -> None:
         now = time.monotonic()
         with self._lock:
+            self._clear_teleop_locked(now)
             self._goal.update({
                 "state": "queued",
                 "goal_id": goal_id,
@@ -789,6 +1176,7 @@ class RobotState:
                               loop: bool = False) -> None:
         now = time.monotonic()
         with self._lock:
+            self._clear_teleop_locked(now)
             self._mission.update({
                 "state": "queued",
                 "name": name,
@@ -917,6 +1305,7 @@ class RobotState:
             if self._nav2_rx is None or now - self._nav2_rx > 3.0:
                 nav2_active = None
             publishers = list(self._map_publishers)
+            odom_twist = copy.deepcopy(self._odom_twist)
 
         # Compose map -> odom and odom -> base_link into a live map pose. This
         # keeps the marker moving smoothly even when AMCL is not republishing
@@ -1027,6 +1416,14 @@ class RobotState:
             "map_load": self.map_load_snapshot(),
             "map_publishers": publishers,
             "tf": tf,
+            "teleop": self.teleop_snapshot(),
+            "velocity": {
+                "vx": odom_twist["vx"],
+                "vy": odom_twist["vy"],
+                "wz": odom_twist["wz"],
+                "age_s": _age(now, odom_twist.get("updated_at")),
+            },
+            "arm": self.arm_snapshot(),
         }
 
 
