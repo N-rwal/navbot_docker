@@ -7,9 +7,13 @@ present in the navbot:jazzy image.
 
 from __future__ import annotations
 
+import gzip
 import hashlib
+import io
+import json
 import os
 import struct
+import tarfile
 import threading
 import time
 import zlib
@@ -257,6 +261,75 @@ class MapIndex:
             tmp.write_bytes(data)
             tmp.replace(cache_path)
             return data, etag
+
+
+BUNDLE_FORMAT = 1
+
+
+def map_files_digest(files: dict[str, bytes]) -> str:
+    digest = hashlib.sha256()
+    for name in sorted(files):
+        data = files[name]
+        digest.update(name.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(hashlib.sha256(data).digest())
+    return digest.hexdigest()
+
+
+def build_bundle(root: str | os.PathLike, entry: MapEntry) -> tuple[bytes, str]:
+    """Return a deterministic tar.gz bundle of yaml + image (+ optional db)."""
+    if not entry.name.startswith("maps/"):
+        raise MapError("only maps/<name> maps can be exported")
+    root_path = Path(root)
+    files: dict[str, bytes] = {}
+
+    def add(path: Path) -> None:
+        name = path.name
+        if not name or "/" in name or "\\" in name or name == "manifest.json":
+            raise MapError(f"unsafe map filename: {name!r}")
+        if name in files:
+            raise MapError(f"duplicate map filename: {name}")
+        try:
+            files[name] = path.read_bytes()
+        except OSError as exc:
+            raise MapError(f"cannot read map file {name}: {exc}") from exc
+
+    add(entry.yaml_path)
+    if entry.image_path is not None:
+        add(entry.image_path)
+    if entry.db_name:
+        db_path = root_path / entry.db_name
+        if db_path.is_file():
+            add(db_path)
+
+    digest = map_files_digest(files)
+    manifest = {
+        "format": BUNDLE_FORMAT,
+        "name": entry.name,
+        "hash": digest,
+        "files": {
+            name: {
+                "size": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+            }
+            for name, data in sorted(files.items())
+        },
+    }
+    manifest_bytes = json.dumps(
+        manifest, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    out = io.BytesIO()
+    with gzip.GzipFile(fileobj=out, mode="wb", mtime=0) as gz:
+        with tarfile.open(fileobj=gz, mode="w") as tf:
+            members = [("manifest.json", manifest_bytes)] + sorted(files.items())
+            for name, data in members:
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                info.mtime = 0
+                info.mode = 0o644
+                info.uid = info.gid = 0
+                info.uname = info.gname = ""
+                tf.addfile(info, io.BytesIO(data))
+    return out.getvalue(), digest
 
 
 def _read_pnm_header(path: Path) -> tuple[str, int, int, int, int]:

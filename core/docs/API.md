@@ -102,6 +102,8 @@ agent; writes go through `navbot-moded`). A mission is bound to a saved map.
 |---|---|
 | `GET /api/v1/maps` | list maps (`name`, `yaml`, `image`, `resolution`, `width`, `height`, `origin`, `preview_url`, `db`, `expandable`) |
 | `GET /api/v1/maps/{name}/preview.png` | cached PGM→PNG preview (ETag/304; `415` for non-PGM) |
+| `GET /api/v1/maps/{name}/bundle` | deterministic `.tar.gz` bundle (yaml + image + optional `.db` + manifest/hash) for `maps/<name>` |
+| `PUT /api/v1/maps/{name}/bundle` | import a map bundle as `maps/<name>` (fails if map exists, active or mapping) |
 | `GET /api/v1/map/live.png` | live `/map` rendered to PNG (ETag/304) |
 | `POST /api/v1/maps/{name}/load` | select a map; hot-loads via map_server in static mode, else swaps backend; `202` |
 | `DELETE /api/v1/maps/{name}` | delete non-active map (`navbot_map` reserved; missions using it block) |

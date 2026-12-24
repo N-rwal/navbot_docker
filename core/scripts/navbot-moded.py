@@ -14,16 +14,20 @@ Allowed operations are only:
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import logging
 import math
 import os
 import re
 import subprocess
+import tarfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -69,6 +73,9 @@ HOST = os.environ.get("NAVBOT_MODED_HOST", "127.0.0.1")
 PORT = int(os.environ.get("NAVBOT_MODED_PORT", "8091"))
 NAME_RE = re.compile(r"^(?:maps/)?[a-z0-9][a-z0-9_-]{0,39}$")
 MISSION_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
+MAP_BUNDLE_NAME_RE = re.compile(r"^maps/[a-z0-9][a-z0-9_-]{0,39}$")
+MAX_MAP_BUNDLE_BYTES = int(os.environ.get(
+    "NAVBOT_MAX_MAP_BUNDLE", str(100 * 1024 * 1024)))
 MAX_WAYPOINTS = 200
 IMAGE = os.environ.get("NAVBOT_IMAGE", "navbot:jazzy")
 _NB = PROJECT / "nb"
@@ -453,6 +460,117 @@ def delete_map(name: str) -> dict:
     }
 
 
+def import_map(name: str, bundle: bytes) -> dict:
+    if not isinstance(name, str) or not MAP_BUNDLE_NAME_RE.match(name):
+        raise BadRequest("map name must be maps/<lowercase letters, digits, '-', '_'>")
+    base = name[len("maps/"):]
+    if base == "navbot_map":
+        raise BadRequest("navbot_map is reserved")
+    if not bundle or len(bundle) > MAX_MAP_BUNDLE_BYTES:
+        raise BadRequest("map bundle size is invalid")
+    if container_running("navbot-mapping") or read_session():
+        raise Conflict("stop the mapping session before importing maps")
+    if read_active_map() == name:
+        raise Conflict("map is active; switch maps first")
+
+    try:
+        files: dict[str, bytes] = {}
+        with tarfile.open(fileobj=io.BytesIO(bundle), mode="r:gz") as tf:
+            for member in tf.getmembers():
+                if not member.isfile():
+                    continue
+                fname = member.name
+                if (not fname or "/" in fname or "\\" in fname or
+                        fname.startswith(".") or fname in (".", "..")):
+                    raise BadRequest("unsafe filename in map bundle")
+                if member.size < 0 or member.size > MAX_MAP_BUNDLE_BYTES:
+                    raise BadRequest("map file too large")
+                handle = tf.extractfile(member)
+                if handle is None:
+                    raise BadRequest("invalid map bundle file")
+                files[fname] = handle.read()
+    except tarfile.TarError as exc:
+        raise BadRequest(f"invalid map bundle: {exc}") from exc
+
+    manifest_raw = files.pop("manifest.json", None)
+    if manifest_raw is None:
+        raise BadRequest("map bundle missing manifest")
+    try:
+        manifest = json.loads(manifest_raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise BadRequest("invalid map manifest") from exc
+    if not isinstance(manifest, dict) or manifest.get("format") != 1:
+        raise BadRequest("unsupported map manifest")
+    if manifest.get("name") != name:
+        raise BadRequest("map bundle name mismatch")
+    if not files:
+        raise BadRequest("map bundle has no files")
+
+    digest = hashlib.sha256()
+    for fname in sorted(files):
+        data = files[fname]
+        digest.update(fname.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(hashlib.sha256(data).digest())
+    digest_hex = digest.hexdigest()
+    if manifest.get("hash") != digest_hex:
+        raise BadRequest("map bundle hash mismatch")
+
+    yaml_name = f"{base}.yaml"
+    if yaml_name not in files:
+        raise BadRequest(f"map bundle missing {yaml_name}")
+    yaml_text = files[yaml_name].decode("utf-8", errors="replace")
+    image_name = None
+    for line in yaml_text.splitlines():
+        match = re.match(r"\s*image\s*:\s*(.+?)\s*(?:#.*)?$", line)
+        if match:
+            image_name = match.group(1).strip().strip("'\"")
+            break
+    if not image_name or image_name not in files:
+        raise BadRequest("map image missing from bundle")
+    if "/" in image_name or "\\" in image_name:
+        raise BadRequest("invalid image filename")
+    expected = {yaml_name, image_name}
+    db_name = f"{base}.db"
+    if db_name in files:
+        expected.add(db_name)
+    extras = set(files) - expected
+    if extras:
+        raise BadRequest("unexpected files in bundle: " + ", ".join(sorted(extras)))
+
+    final_paths = {fname: MAPS / fname for fname in files}
+    existing = [str(p) for p in final_paths.values() if p.exists()]
+    if existing:
+        raise Conflict(f"map already exists: {name}")
+    MAPS.mkdir(parents=True, exist_ok=True)
+    temp_paths: dict[str, Path] = {}
+    try:
+        for fname, data in files.items():
+            tmp = MAPS / f".{fname}.{os.getpid()}.tmp"
+            with open(tmp, "wb") as handle:
+                handle.write(data)
+            os.chmod(tmp, 0o644)
+            temp_paths[fname] = tmp
+        for fname in sorted(files, key=lambda item: (item == yaml_name, item)):
+            os.replace(temp_paths.pop(fname), final_paths[fname])
+    except Exception:
+        for tmp in temp_paths.values():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        raise
+    LOG.info("imported map %s (%d files, hash %s)",
+             name, len(files), digest_hex)
+    return {
+        "ok": True,
+        "name": name,
+        "hash": digest_hex,
+        "files": sorted(files),
+        "size": len(bundle),
+    }
+
+
 def validate_mission_name(name: str) -> str:
     if not isinstance(name, str) or not MISSION_NAME_RE.match(name):
         raise BadRequest(
@@ -600,8 +718,34 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(404, {"error": "not found"})
 
+    def _handle_map_import(self, query: str) -> None:
+        try:
+            params = parse_qs(query)
+            name = (params.get("name") or [""])[0]
+            try:
+                length = int(self.headers.get("Content-Length", "0") or 0)
+            except ValueError:
+                raise BadRequest("invalid Content-Length")
+            if length <= 0 or length > MAX_MAP_BUNDLE_BYTES:
+                raise BadRequest("map bundle size is invalid")
+            data = self.rfile.read(length)
+            with LOCK:
+                result = import_map(name, data)
+            self._send(200, result)
+        except BadRequest as exc:
+            self._send(400, {"error": str(exc)})
+        except Conflict as exc:
+            self._send(409, {"error": str(exc)})
+        except Exception as exc:
+            LOG.exception("map import failed")
+            self._send(500, {"error": str(exc)})
+
     def do_POST(self) -> None:
-        if self.path not in (
+        parsed = urlsplit(self.path)
+        if parsed.path == "/maps/import":
+            self._handle_map_import(parsed.query)
+            return
+        if parsed.path not in (
                 "/mapping/start", "/mapping/stop", "/maps/delete",
                 "/maps/select", "/maps/persist",
                 "/missions/save", "/missions/delete",

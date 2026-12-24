@@ -18,7 +18,7 @@ from fastapi.responses import Response
 
 from . import __version__, moded
 from .auth import auth_enabled, require_token
-from .maps import MapError, MapIndex, occupancy_to_png
+from .maps import MapError, MapIndex, build_bundle, occupancy_to_png
 from .missions import (
     MISSION_NAME_RE,
     MissionError,
@@ -66,6 +66,9 @@ ENABLE_TF = os.environ.get("NAVBOT_ENABLE_TF", "1").lower() not in (
     "0", "false", "no", "off")
 NEW_MAP_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 EXPAND_MAP_RE = re.compile(r"^(?:maps/)?[a-z0-9][a-z0-9_-]{0,39}$")
+MAP_BUNDLE_NAME_RE = re.compile(r"^maps/[a-z0-9][a-z0-9_-]{0,39}$")
+MAX_MAP_BUNDLE_BYTES = int(os.environ.get(
+    "NAVBOT_MAX_MAP_BUNDLE", str(100 * 1024 * 1024)))
 
 
 @asynccontextmanager
@@ -297,6 +300,57 @@ async def preview(name: str, request: Request) -> Response:
             "Cache-Control": "public, max-age=30",
         },
     )
+
+
+@api.get("/maps/{name:path}/bundle")
+async def export_map_bundle(name: str, request: Request) -> Response:
+    index: MapIndex = request.app.state.maps
+    entry = index.get(name)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="unknown map")
+    try:
+        data, digest = build_bundle(MAPS_DIR, entry)
+    except MapError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    base = entry.name.split("/", 1)[1]
+    return Response(
+        content=data,
+        media_type="application/gzip",
+        headers={
+            "X-Navbot-Map-Hash": digest,
+            "Content-Disposition": f'attachment; filename="{base}.navmap.tar.gz"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@api.put("/maps/{name:path}/bundle")
+async def import_map_bundle(name: str, request: Request) -> dict:
+    if not MAP_BUNDLE_NAME_RE.fullmatch(name):
+        raise HTTPException(
+            status_code=400, detail="map name must be maps/<lowercase name>")
+    index: MapIndex = request.app.state.maps
+    if index.get(name) is not None:
+        raise HTTPException(
+            status_code=409, detail=f"map already exists: {name}")
+    robot: RobotState = request.app.state.robot
+    snapshot = robot.snapshot()
+    if snapshot.get("mode") == "mapping":
+        raise HTTPException(
+            status_code=409, detail="stop mapping before importing maps")
+    if index.match_active(snapshot.get("map")) == name:
+        raise HTTPException(
+            status_code=409, detail="map is active; switch maps first")
+    data = await request.body()
+    if not data:
+        raise HTTPException(status_code=400, detail="empty map bundle")
+    if len(data) > MAX_MAP_BUNDLE_BYTES:
+        raise HTTPException(status_code=413, detail="map bundle too large")
+    try:
+        result = moded.import_map(name, data)
+    except moded.ModedError as exc:
+        raise _moded_error(exc) from exc
+    return {"ok": True, **result}
 
 
 def _moded_error(exc: "moded.ModedError") -> HTTPException:
