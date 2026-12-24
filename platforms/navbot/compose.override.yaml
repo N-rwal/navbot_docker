@@ -1,0 +1,56 @@
+# Navbot platform overrides: wheeled/omni base with STM32, IMU, arm and teleop.
+
+services:
+  localization:
+    command: ros2 launch navbot_docker_bringup localization.launch.py slam:=${NAVBOT_SLAM:-false} use_ekf:=${NAVBOT_USE_EKF:-false} map_yaml:=${NAVBOT_MAP_YAML:-/root/.ros/active_map.yaml}
+
+  mapping:
+    command: ros2 launch navbot_docker_bringup localization.launch.py slam:=true use_ekf:=false database_path:=${NAVBOT_MAP_DB:-/root/.ros/navbot_rtabmap.db}
+
+  agent:
+    volumes:
+      - ./platforms/navbot/agent-ext:/app/agent/navbot_agent/platform_ext:ro
+    environment:
+      NAVBOT_TELEOP_MAX_VX: ${NAVBOT_TELEOP_MAX_VX:-0.3}
+      NAVBOT_TELEOP_MAX_VY: ${NAVBOT_TELEOP_MAX_VY:-0.3}
+      NAVBOT_TELEOP_MAX_WZ: ${NAVBOT_TELEOP_MAX_WZ:-1.0}
+      NAVBOT_TELEOP_DEFAULT_TTL_MS: ${NAVBOT_TELEOP_DEFAULT_TTL_MS:-500}
+      NAVBOT_TELEOP_MAX_TTL_MS: ${NAVBOT_TELEOP_MAX_TTL_MS:-2000}
+      NAVBOT_GRIPPER_CRITICAL_EFFORT: ${NAVBOT_GRIPPER_CRITICAL_EFFORT:-225}
+
+  # OpenManipulator-X arm (DYNAMIXEL bus via FT232H -> /dev/openmanipulator).
+  # Optional profile; not started by navbot.service at boot. Start on demand:
+  #   ./nb --profile arm up -d arm
+  # Default active xacro enables torque at launch and holds the present pose.
+  # For torque-off / hand-move checks set in .env:
+  #   NAVBOT_ARM_CONTROL_TYPE=open_manipulator_x_position_local_passive
+  arm:
+    build:
+      context: .
+      dockerfile: platforms/navbot/docker/Dockerfile.arm
+    image: navbot-arm:jazzy
+    container_name: navbot-arm
+    network_mode: host
+    ipc: host
+    profiles: ["arm"]
+    restart: "no"
+    privileged: true
+    volumes:
+      - /dev:/dev
+    environment:
+      ROS_DOMAIN_ID: "0"
+      ROS_AUTOMATIC_DISCOVERY_RANGE: "SUBNET"
+      RMW_IMPLEMENTATION: rmw_fastrtps_cpp
+      RCUTILS_COLORIZED_OUTPUT: "1"
+      ROS_LOG_DIR: /tmp/roslog
+      PYTHONDONTWRITEBYTECODE: "1"
+    # SIGINT matches an interactive Ctrl-C so ros2_control deactivates the
+    # hardware interface and writes Torque OFF before the container exits.
+    stop_signal: SIGINT
+    stop_grace_period: 20s
+    command: >
+      ros2 launch open_manipulator_bringup open_manipulator_x.launch.py
+      port_name:=${NAVBOT_ARM_PORT:-/dev/openmanipulator}
+      ros2_control_type:=${NAVBOT_ARM_CONTROL_TYPE:-open_manipulator_x_position_local}
+      init_position:=false
+      start_rviz:=false

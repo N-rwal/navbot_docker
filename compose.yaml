@@ -1,4 +1,12 @@
-name: navbot
+# Shared base Compose file for every platform.
+#
+# Select a platform with the ./nb wrapper, which loads platforms/<p>/platform.env
+# and adds platforms/<p>/compose.override.yaml:
+#   ./nb --profile nav up -d
+#   ./nb build agent
+#
+# Platform-specific image names, paths, launch args, extra mounts, and extra
+# services (drone micro-ros, navbot arm) live in the override file.
 
 # ROS 2 / DDS environment shared by every service (including the HTTP agent).
 x-ros-env: &ros-env
@@ -7,64 +15,49 @@ x-ros-env: &ros-env
   RMW_IMPLEMENTATION: rmw_fastrtps_cpp
   RCUTILS_COLORIZED_OUTPUT: "1"
   ROS_LOG_DIR: /tmp/roslog
+  PYTHONDONTWRITEBYTECODE: "1"
 
 # Shared settings for every ROS 2 service.
 # - Host networking so DDS discovery works between containers and the laptop.
 # - ipc: host + large shared memory for Fast DDS.
+# - restart policy comes from platform.env: on-failure:5 where boot ordering
+#   needs the systemd unit (RTC-less hosts), unless-stopped elsewhere.
 x-ros: &ros
-  image: navbot:jazzy
+  image: ${NAVBOT_IMAGE:-navbot:jazzy}
   network_mode: host
   ipc: host
-  # Do not let Docker auto-start the stack on daemon/boot restart: there is
-  # no RTC and no NTP wait in docker.service, so containers can start hours
-  # behind and a later NTP step breaks tf/ICP/AMCL. `navbot.service` waits for
-  # NTP + serial devices and starts the profile via compose. on-failure still
-  # restarts crashed processes without re-starting on daemon reboot.
-  restart: on-failure:5
+  restart: ${NAVBOT_RESTART_POLICY:-on-failure:5}
   environment: *ros-env
 
-# Config/launch are bind-mounted over the installed copies so edits apply with
-# `docker compose restart <service>` instead of a full image rebuild.
+# Config/launch are bind-mounted from the active platform over the installed
+# copies so edits apply with `./nb restart <service>` instead of a rebuild.
 services:
-  # Hardware I/O: lidar, IMU (+Madgwick), motor driver, base->laser TF.
+  # Hardware I/O: lidar, IMU/motion bridge, motor/command bridge, base->laser TF.
   bringup:
     <<: *ros
     build:
       context: .
-      dockerfile: docker/Dockerfile
+      dockerfile: platforms/${NAVBOT_PLATFORM:-navbot}/docker/Dockerfile
     container_name: navbot-bringup
-    # Serial devices (lidar ttyUSB, IMU ttyUSB, STM32 ttyACM) and the host
-    # udev symlinks (/dev/mylidar, /dev/myimu). Privileged is the pragmatic
-    # choice so the symlinks are visible; tighten with explicit `devices:`
-    # once the device set is stable.
+    # Privileged + /dev so host udev symlinks (/dev/mylidar, ...) are visible.
     privileged: true
     volumes:
       - /dev:/dev
-      - ./src/navbot_docker_bringup/config:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/config:ro
-      - ./src/navbot_docker_bringup/launch:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/launch:ro
+      - ./platforms/${NAVBOT_PLATFORM:-navbot}/ros/src/navbot_docker_bringup/config:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/config:ro
+      - ./platforms/${NAVBOT_PLATFORM:-navbot}/ros/src/navbot_docker_bringup/launch:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/launch:ro
     command: ros2 launch navbot_docker_bringup bringup.launch.py
 
-  # Lidar ICP odometry + EKF (odom->base_link). `slam:=false` keeps RTAB-Map
-  # off so the navigation service can use the saved static map + AMCL; set
-  # `slam:=true` to run RTAB-Map (map->odom, /map) instead.
-  # `use_ekf:=false` runs lidar-only (ICP owns odom->base_link, no IMU fusion).
+  # Lidar ICP odometry + EKF (odom->base_link) + map backend. Platform override
+  # sets the launch defaults (use_ekf, backend).
   localization:
     <<: *ros
     container_name: navbot-localization
     volumes:
       - ./data/localization:/root/.ros
-      - ./src/navbot_docker_bringup/config:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/config:ro
-      - ./src/navbot_docker_bringup/launch:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/launch:ro
-    # slam:=false runs the static backend (map_server + AMCL) here; slam:=true
-    # runs RTAB-Map. The navigation container (nav2 core) stays up across both.
-    command: ros2 launch navbot_docker_bringup localization.launch.py slam:=${NAVBOT_SLAM:-false} use_ekf:=${NAVBOT_USE_EKF:-false} map_yaml:=${NAVBOT_MAP_YAML:-/root/.ros/active_map.yaml}
+      - ./platforms/${NAVBOT_PLATFORM:-navbot}/ros/src/navbot_docker_bringup/config:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/config:ro
+      - ./platforms/${NAVBOT_PLATFORM:-navbot}/ros/src/navbot_docker_bringup/launch:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/launch:ro
 
-  # Manual mapping session (RTAB-Map SLAM + ICP, no AMCL/map_server):
-  #   docker compose stop localization navigation
-  #   docker compose --profile mapping up -d mapping
-  #   ... drive with teleop, save with map_saver_cli ...
-  #   docker compose stop mapping
-  #   docker compose --profile nav up -d localization navigation
+  # Manual mapping session (RTAB-Map SLAM + ICP, no AMCL/map_server).
   # No restart policy: it must never come back automatically next to AMCL.
   mapping:
     <<: *ros
@@ -73,38 +66,32 @@ services:
     profiles: ["mapping"]
     volumes:
       - ./data/localization:/root/.ros
-      - ./src/navbot_docker_bringup/config:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/config:ro
-      - ./src/navbot_docker_bringup/launch:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/launch:ro
-    # NAVBOT_MAP_DB is set by the host navbot-moded helper (per-map DB).
-    command: ros2 launch navbot_docker_bringup localization.launch.py slam:=true use_ekf:=false database_path:=${NAVBOT_MAP_DB:-/root/.ros/navbot_rtabmap.db}
+      - ./platforms/${NAVBOT_PLATFORM:-navbot}/ros/src/navbot_docker_bringup/config:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/config:ro
+      - ./platforms/${NAVBOT_PLATFORM:-navbot}/ros/src/navbot_docker_bringup/launch:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/launch:ro
 
-  # nav2 planner/controller/BT. Static-map mode by default (map_server loads
-  # data/localization/navbot_map.yaml + AMCL). Started at boot by navbot.service
-  # (`--profile nav`); start manually with:
-  #   docker compose --profile nav up -d navigation
+  # nav2 planner/controller/BT. Always static_map:=false so it consumes /map +
+  # map->odom from whatever the localization container provides.
   navigation:
     <<: *ros
     container_name: navbot-navigation
     profiles: ["nav"]
     volumes:
       - ./data/localization:/root/.ros:ro
-      - ./src/navbot_docker_bringup/config:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/config:ro
-      - ./src/navbot_docker_bringup/launch:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/launch:ro
-    # nav2 core only: always static_map:=false so it consumes /map + map->odom
-    # from whatever the localization container provides (map_server+AMCL, or
-    # RTAB-Map). It is created once and not recreated on mode switches.
+      - ./platforms/${NAVBOT_PLATFORM:-navbot}/ros/src/navbot_docker_bringup/config:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/config:ro
+      - ./platforms/${NAVBOT_PLATFORM:-navbot}/ros/src/navbot_docker_bringup/launch:/ws/install/navbot_docker_bringup/share/navbot_docker_bringup/launch:ro
     command: ros2 launch navbot_docker_bringup navigation.launch.py static_map:=${NAVBOT_STATIC_MAP:-false} map_yaml:=${NAVBOT_MAP_YAML:-/root/.ros/active_map.yaml}
 
-  # HTTP/JSON agent: pose/status, maps + live map, goals, mapping control.
-  # Kept in the `nav` profile so navbot.service starts it at boot. It has no
-  # docker.sock; mapping transitions go through the host navbot-moded helper.
-  # Build it after navbot:jazzy exists:  docker compose build agent
+  # Shared HTTP/JSON agent: pose/status, maps + live map, goals, missions,
+  # mapping control, auth, system info/shutdown. Kept in the `nav` profile so
+  # navbot.service starts it at boot. Platform overrides add extra mounts/env.
   agent:
     <<: *ros
     build:
       context: .
-      dockerfile: docker/Dockerfile.agent
-    image: navbot-agent:jazzy
+      dockerfile: core/docker/Dockerfile.agent
+      args:
+        BASE_IMAGE: ${NAVBOT_IMAGE:-navbot:jazzy}
+    image: ${NAVBOT_AGENT_IMAGE:-navbot-agent:jazzy}
     container_name: navbot-agent
     profiles: ["nav"]
     volumes:
@@ -118,12 +105,6 @@ services:
       NAVBOT_API_USER: ${NAVBOT_API_USER:-}
       NAVBOT_API_PASSWORD: ${NAVBOT_API_PASSWORD:-}
       NAVBOT_API_CORS_ORIGINS: ${NAVBOT_API_CORS_ORIGINS:-}
-      NAVBOT_TELEOP_MAX_VX: ${NAVBOT_TELEOP_MAX_VX:-0.3}
-      NAVBOT_TELEOP_MAX_VY: ${NAVBOT_TELEOP_MAX_VY:-0.3}
-      NAVBOT_TELEOP_MAX_WZ: ${NAVBOT_TELEOP_MAX_WZ:-1.0}
-      NAVBOT_TELEOP_DEFAULT_TTL_MS: ${NAVBOT_TELEOP_DEFAULT_TTL_MS:-500}
-      NAVBOT_TELEOP_MAX_TTL_MS: ${NAVBOT_TELEOP_MAX_TTL_MS:-2000}
-      NAVBOT_GRIPPER_CRITICAL_EFFORT: ${NAVBOT_GRIPPER_CRITICAL_EFFORT:-225}
       NAVBOT_ENABLE_TF: ${NAVBOT_ENABLE_TF:-1}
       NAVBOT_PREVIEW_CACHE: /tmp/navbot-previews
       NAVBOT_SESSION_FILE: /data/.navbot-session.json
@@ -137,33 +118,3 @@ services:
       timeout: 5s
       retries: 3
       start_period: 20s
-
-  # OpenManipulator-X arm (DYNAMIXEL bus via FT232H -> /dev/openmanipulator).
-  # Optional profile; not started by navbot.service at boot. Start on demand:
-  #   docker compose --profile arm up -d arm
-  # Default active xacro enables torque at launch and holds the present pose.
-  # For torque-off / hand-move checks set in .env:
-  #   NAVBOT_ARM_CONTROL_TYPE=open_manipulator_x_position_local_passive
-  arm:
-    <<: *ros
-    build:
-      context: .
-      dockerfile: docker/Dockerfile.arm
-    image: navbot-arm:jazzy
-    container_name: navbot-arm
-    profiles: ["arm"]
-    restart: "no"
-    # /dev so the udev symlink (/dev/openmanipulator) is visible.
-    privileged: true
-    volumes:
-      - /dev:/dev
-    # SIGINT matches an interactive Ctrl-C so ros2_control deactivates the
-    # hardware interface and writes Torque OFF before the container exits.
-    stop_signal: SIGINT
-    stop_grace_period: 20s
-    command: >
-      ros2 launch open_manipulator_bringup open_manipulator_x.launch.py
-      port_name:=${NAVBOT_ARM_PORT:-/dev/openmanipulator}
-      ros2_control_type:=${NAVBOT_ARM_CONTROL_TYPE:-open_manipulator_x_position_local}
-      init_position:=false
-      start_rviz:=false

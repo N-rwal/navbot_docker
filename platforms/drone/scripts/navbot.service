@@ -1,0 +1,25 @@
+[Unit]
+Description=Drone ROS 2 Docker stack (bringup + localization + navigation + agent)
+Requires=docker.service
+After=docker.service network-online.target time-sync.target
+Wants=network-online.target time-sync.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=radxa
+Group=radxa
+SupplementaryGroups=docker
+WorkingDirectory=/home/radxa/drone_docker
+Environment=NAVBOT_PLATFORM=drone
+# The drone carrier has no RTC: wait for NTP before starting so ROS tf/scan
+# stamps do not jump hours forward after boot (breaks tf buffers and AMCL).
+ExecStartPre=/bin/bash -c 'for i in $(seq 1 60); do [ "$(/usr/bin/timedatectl show -p NTPSynchronized --value)" = "yes" ] && exit 0; sleep 1; done; echo "drone: clock not NTP-synchronized, starting anyway" >&2'
+# Wait for the lidar and FC serial symlinks so bringup does not crash on start.
+ExecStartPre=/bin/bash -c 'for i in $(seq 1 30); do [ -e /dev/mylidar ] && [ -e /dev/ttyAS2 ] && exit 0; sleep 1; done; echo "drone: serial devices not all present, starting anyway" >&2'
+ExecStart=/home/radxa/drone_docker/nb --profile nav up -d --remove-orphans
+ExecStop=/home/radxa/drone_docker/nb --profile nav down
+TimeoutStartSec=180
+
+[Install]
+WantedBy=multi-user.target

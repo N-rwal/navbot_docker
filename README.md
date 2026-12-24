@@ -1,153 +1,117 @@
 # navbot_docker
 
-Containerized ROS 2 Jazzy stack for the navbot: LD06 lidar, Yahboom 9-DOF IMU,
-STM32 omni base, lidar ICP odometry, nav2, and RTAB-Map for SLAM/mapping.
+ROS 2 Jazzy navigation stack for the navbot base and its side projects. The
+repository is organised as a **shared core** plus **per-platform overlays**:
 
-- `navigation` (nav2 core) runs continuously and consumes `/map` + `map→odom`.
-- `localization` runs the location backend: `map_server` + AMCL on a static map
-  (`active_map.yaml` pointer), or RTAB-Map for exploration/mapping. Only this
-  light container is recreated on mode/map switches; nav2 is not restarted.
-- `agent` exposes the stack over HTTP/JSON; `navbot-moded` (host systemd helper)
-  owns the `docker compose` mode/map transitions.
+| Platform | Hardware / stack | Image | Docs |
+|---|---|---|---|
+| `navbot` | Wheeled/omni base: STM32, Yahboom IMU, LD06, optional OpenManipulator-X arm + teleop API | `navbot:jazzy` | [`platforms/navbot/README.md`](platforms/navbot/README.md) |
+| `drone` | LiDAR drone: Radxa A7S, ArduPilot DDS / micro-ROS, `drone_bridge` | `drone:jazzy` | [`platforms/drone/README.md`](platforms/drone/README.md) |
+| `lite3` | Deeplab Lite3: Jetson, UDP motion host, RPLIDAR S3, `transfer` | `lite3:jazzy` | [`platforms/lite3/README.md`](platforms/lite3/README.md) |
 
-## Services (`compose.yaml`)
+Each platform builds its **own image and Compose stack** from only `core/` plus
+its own `platforms/<p>/` directory; nothing from another platform is copied into
+the image or started.
 
-| Service | Role |
-|---|---|
-| `bringup` | LD06 (`/scan`), Yahboom IMU + Madgwick (`/imu/data`), STM32 motor (`/cmd_vel`), static `base_link→laser` / `base_link→imu_link` |
-| `localization` | ICP odometry (`/odom`, `odom→base_link`) + backend: `map_server`+`amcl` (`slam:=false`) or RTAB-Map (`slam:=true`) |
-| `navigation` | nav2 controller/planner/behavior/BT/smoother + `goal_pose_bridge` (`static_map:=false`, always on) |
-| `agent` | FastAPI HTTP API on `:8080` (`navbot-agent` image) |
-| `mapping` | profile `mapping`: RTAB-Map mapping session container |
-| `arm` | profile `arm`: OpenManipulator-X ros2_control via FT232H (`/dev/openmanipulator`), optional/on-demand |
-
-`navbot-moded` (host, `127.0.0.1:8091`) allowlists mapping start/stop/save, map
-select/persist, exploration start/stop, and the boot-mode reconcile. The agent
-has no `docker.sock`.
-
-## TF / data flow
+## Layout
 
 ```
-map ──(amcl | rtabmap)──► odom ──(icp | ekf)──► base_link ──► laser / imu_link
-/scan ─► icp_odometry ─► /odom (+ TF, or /odom_icp -> EKF when use_ekf:=true)
-data/localization/active_map.yaml ─► map_server ─► /map
-PC /goal_pose ─► goal_pose_bridge ─► nav2 NavigateToPose
-nav2 ─► cmd_vel_nav ─► velocity_smoother ─► /cmd_vel ─► STM32
+compose.yaml                 shared base services (bringup, localization, mapping, navigation, agent)
+nb                           platform-aware docker compose wrapper
+core/
+  agent/navbot_agent/        FastAPI + rclpy agent (maps, missions, auth, system, status)
+  agent/tests/               agent unit tests
+  docker/Dockerfile.agent    shared agent image (ARG BASE_IMAGE)
+  docker/entrypoint.sh       shared ROS container entrypoint
+  ros/src/navbot_goal_bridge shared ROS package
+  scripts/navbot-moded.py    host map/mode helper (uses ./nb)
+  docs/API.md                shared HTTP API reference
+platforms/<platform>/
+  platform.env               image/project/restart defaults for ./nb
+  compose.override.yaml      platform services/mounts/launch args/env
+  docker/                     platform Dockerfile(s)
+  ros/src/                    platform ROS packages + node configs/launch files
+  scripts/                    systemd units, udev rules + install script
+  docs/                       platform notes (operations, troubleshooting, ...)
+  .env.example                platform env template
+  agent-ext/                  (navbot) optional agent extension mounted into agent
 ```
 
-All services use `network_mode: host` + `ipc: host` for DDS. `bringup` is
-privileged and bind-mounts `/dev` so the udev symlinks are visible.
+Runtime data (`data/localization`, maps, missions) stays at the repo root and
+is shared by the active platform's containers.
 
-## Requirements
+## Platform selection (`./nb`)
 
-- Docker Engine + Compose v2 (aarch64 Linux).
-- Device symlinks (once): `./scripts/install_udev.sh` → `/dev/mylidar` (LD06,
-  CP210x), `/dev/myimu` (IMU, CH340), `/dev/openmanipulator` (FT232H arm);
-  STM32 at `/dev/ttyACM0`.
-- Image `navbot:jazzy` (~1.4 GB).
-
-## Quick start
+The wrapper resolves the platform from `$NAVBOT_PLATFORM`, else `./.platform`
+(untracked, one line):
 
 ```bash
-docker compose build
-docker compose --profile nav up -d
-docker compose ps
-docker compose logs -f localization      # ICP + backend
-docker compose logs -f navigation        # nav2
-docker compose logs -f bringup           # lidar / imu / motors
-docker compose --profile nav down
+echo navbot > .platform        # or drone / lite3; NAVBOT_PLATFORM overrides
+./nb --profile nav up -d
+./nb ps
+./nb logs -f --tail=80 localization
+./nb build                      # platform ROS image (image name from platform.env)
+./nb build agent                # shared agent image (BASE_IMAGE = platform image)
+./nb restart localization
+./nb --profile mapping up -d mapping
+./nb --profile arm up -d arm    # navbot only
 ```
 
-At boot, `navbot.service` runs `docker compose --profile nav up -d`.
-
-Modes (nav2 stays up; only the localization/mapping container swaps):
-```
-static:       localization slam:=false   map_server + AMCL (active_map.yaml)
-exploration:  localization slam:=true    RTAB-Map (/map, map→odom)
-mapping:      --profile mapping container (RTAB-Map); nav2 keeps running
-```
-```bash
-curl -s -XPOST -d '{"name":"maps/layer1"}' http://127.0.0.1:8091/maps/select
-curl -s -XPOST http://127.0.0.1:8091/exploration/start
-curl -s -XPOST http://127.0.0.1:8091/exploration/stop
-```
-
-Config/launch are bind-mounted over the image, so edits apply on
-`docker compose restart <service>`; node source changes need a rebuild.
-
-## Devices
-
-| Symlink | Device |
-|---|---|
-| `/dev/mylidar` | LD06 lidar (CP210x `10c4:ea60`) |
-| `/dev/myimu` | Yahboom IMU (CH340 `1a86:7523`) |
-| `/dev/ttyACM0` | STM32 motor controller |
-| `/dev/openmanipulator` | OpenManipulator-X DYNAMIXEL bus (FT232H `0403:6014`) |
-
-## Robot arm (profile `arm`)
-
-Optional OpenManipulator-X service. Build/start on demand:
+`./nb` loads `platforms/<p>/platform.env` defaults and runs:
 
 ```bash
-docker compose build arm
-docker compose --profile arm up -d arm
-docker compose logs -f --tail=50 arm
-docker compose --profile arm stop arm
+docker compose -p <project> \
+  -f compose.yaml -f platforms/<p>/compose.override.yaml [--env-file .env] "$@"
 ```
 
-`navbot-arm.service` starts it at boot only when `/dev/openmanipulator` exists
-(the FT232H bridge is present); otherwise it skips cleanly. It is also exposed
-through the agent API (`GET /api/v1/arm`, `POST /api/v1/arm/joints`,
-`POST /api/v1/arm/gripper`).
+Copy `platforms/<p>/.env.example` to `.env` at the repo root (untracked) for
+secrets overrides.
 
-Defaults to the active xacro (torque enabled, holds present pose, no RViz).
-Set `NAVBOT_ARM_CONTROL_TYPE=open_manipulator_x_position_local_passive` in
-`.env` for torque off. See [docs/ARM.md](docs/ARM.md) for calibration,
-headless actions/teleop and shutdown notes.
+## Getting the code
 
-## HTTP API (port 8080)
+```bash
+git clone --recurse-submodules git@github.com:N-rwal/navbot_docker.git
+# or, in an existing checkout:
+git submodule update --init --recursive
+# only your platform's submodule (drone: ld06, lite3: sllidar_ros2):
+git submodule update --init platforms/drone/ros/src/ld06
+```
 
-Full endpoint reference (auth, status, teleop, goals/missions, maps, arm,
-system, examples, error codes): **[docs/API.md](docs/API.md)**.
+Submodules live under `platforms/drone/ros/src/ld06` and
+`platforms/lite3/ros/src/sllidar_ros2`.
 
-- `navbot-agent` FastAPI server: `/api/v1/*`; health at `/api/v1/healthz`
-  (always open). OpenAPI at `/openapi.json` and `/docs`.
-- Auth: HTTP Basic (`NAVBOT_API_USER` + `NAVBOT_API_PASSWORD`) and/or Bearer
-  (`NAVBOT_API_TOKEN`) in `.env`; disabled when all are empty. The navui nginx
-  proxy injects Basic credentials server-side. Set `NAVBOT_API_CORS_ORIGINS`
-  for browser/WebXR clients on another origin.
-- Movement: navigation `/goal` + missions, plus direct `/teleop` velocity
-  (TTL watchdog, clamped limits, rejected during goals/missions).
-- Arm: `GET /arm`, `POST /arm/joints` (streaming joint positions),
-  `POST /arm/gripper` (action; effort/load + stalled/reached_goal feedback),
-  `POST /arm/torque` (enable/disable all-servo torque; disabled gates motion).
-- Status includes `teleop`, `velocity` (odom twist) and `arm` (joints, raw
-  efforts, gripper state).
+## Change workflow
 
-`navbot-moded` (host, `127.0.0.1:8091`) allowlists mission save/delete so the
-agent (data mount read-only) never needs Docker access.
+| Change | Edit | Deploy on robot |
+|---|---|---|
+| Shared API/agent (status, missions, auth, maps) | `core/agent/...` | `git pull && ./nb build agent && ./nb --profile nav up -d agent` (no colcon rebuild) |
+| Shared host helper (map/mode transitions) | `core/scripts/navbot-moded.py` | `git pull && sudo systemctl restart navbot-moded` |
+| Shared ROS package / base Compose | `core/ros/...`, `compose.yaml` | `git pull && ./nb build && ./nb --profile nav up -d` |
+| Platform config/launch (nav2 params, EKF, bringup args) | `platforms/<p>/ros/src/...` | `git pull && ./nb restart <service>` (bind-mounted) |
+| Platform ROS package / Dockerfile / udev / systemd | `platforms/<p>/...` | rebuild image / reinstall unit on that robot |
+| Platform-only agent feature (navbot arm/teleop) | `platforms/navbot/agent-ext/...` | `git pull && ./nb restart agent` (mounted read-only) |
 
-## Camera streaming
+`main` is the single development branch for all platforms; old
+`drone`/`lite3` branches are archived (see tags `archive/pre-restructure-*`).
 
-Camera video is served by go2rtc on the navui CT (`10.10.0.50`) and fetched
-from there by navui/headsets (on-demand, MSE or WebRTC), not directly from the
-robot. See [docs/CAMERA.md](docs/CAMERA.md) for architecture, endpoints,
-go2rtc/nginx config and on-demand behavior.
+## Migrating an existing robot checkout
 
-## Configuration
+```bash
+git pull --ff-only
+echo <platform> > .platform
+# reinstall the platform units (adjust paths if the checkout location changed)
+sudo cp platforms/<platform>/scripts/navbot*.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl restart navbot navbot-moded
+```
 
-| Path | Purpose |
-|---|---|
-| `compose.yaml` | services, launch args, DDS env, mounts |
-| `src/navbot_docker_bringup/launch/` | per-service launches (`bringup`, `localization`, `navigation`) |
-| `src/navbot_docker_bringup/config/` | `motor_params.yaml`, `imu_filter_param.yaml`, `ekf.yaml`, `nav2_params.yaml` |
-| `src/navbot_goal_bridge/`, `src/stm32_omni_driver/`, `src/imu_ros2_device/`, `src/ld06/` | ROS nodes/drivers |
-| `agent/navbot_agent/` | HTTP API + PGM previews |
-| `scripts/navbot-moded.py`, `scripts/navbot.service`, `scripts/navbot-moded.service`, `scripts/navbot-arm.service` | host helper + boot units |
-| `docs/` | `API.md`, `CAMERA.md`, `ARM.md`, `OPERATIONS.md`, `TROUBLESHOOTING.md` |
+`data/localization/` and root `.env` stay where they are.
 
-Mode switches are env-driven (set by `navbot-moded`): `NAVBOT_SLAM`,
-`NAVBOT_STATIC_MAP`, `NAVBOT_MAP_YAML`, `NAVBOT_USE_EKF`.
+## Notes
 
-See [docs/OPERATIONS.md](docs/OPERATIONS.md) and
-[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
+- Workstation builds are x86_64; target images are arm64. Build on the robot or
+  with `docker buildx` + qemu. Local validation: `python3 -m py_compile`,
+  `pytest core/agent/tests`, and `./nb config` per platform.
+- Existing robots keep their repo paths (`~/navbot_docker`,
+  `/home/radxa/drone_docker`, `~/lite3_docker`); platform systemd units under
+  `platforms/<p>/scripts/` reference those paths and set `NAVBOT_PLATFORM`.

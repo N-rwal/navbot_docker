@@ -1,0 +1,20 @@
+[Unit]
+Description=lite3 map mode helper (localhost allowlisted compose transitions)
+Requires=docker.service
+After=docker.service
+
+# NOTE: adjust User/Group/paths to the Lite3 perception-host account.
+[Service]
+Type=simple
+User=lite3
+Group=lite3
+SupplementaryGroups=docker
+WorkingDirectory=/home/lite3/lite3_docker
+Environment=NAVBOT_PLATFORM=lite3
+Environment=NAVBOT_PROJECT_DIR=/home/lite3/lite3_docker
+ExecStart=/usr/bin/python3 /home/lite3/lite3_docker/core/scripts/navbot-moded.py
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
