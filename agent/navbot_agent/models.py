@@ -105,6 +105,15 @@ class PoseRequest(BaseModel):
     yaw: float = 0.0
 
 
+class VelocityInfo(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    vx: float = 0.0
+    vy: float = 0.0
+    wz: float = 0.0
+    age_s: float | None = None
+
+
 class MappingRequest(BaseModel):
     name: str
     expand: bool = False
@@ -124,6 +133,64 @@ class MapLoadInfo(BaseModel):
     age_s: float | None = None
 
 
+class MissionWaypoint(BaseModel):
+    x: float
+    y: float
+    yaw: float = 0.0
+
+
+class MissionSaveRequest(BaseModel):
+    map: str
+    waypoints: list[MissionWaypoint]
+
+
+class MissionExecuteRequest(BaseModel):
+    loop: bool = False
+
+
+class MissionLoopRequest(BaseModel):
+    loop: bool | None = None
+
+
+class MissionInfo(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    state: str = "idle"
+    active: bool = False
+    name: str | None = None
+    map: str | None = None
+    index: int = 0
+    total: int = 0
+    loop: bool = False
+    distance_remaining: float | None = None
+    error: str | None = None
+    age_s: float | None = None
+
+
+class MissionRecord(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    name: str
+    map: str
+    waypoints: list[MissionWaypoint]
+    waypoint_count: int = 0
+    mtime: float | None = None
+
+
+class MissionsResponse(BaseModel):
+    missions: list[MissionRecord]
+
+
+class SystemInfo(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    hostname: str
+    uptime_s: float | None = None
+    kernel: str | None = None
+    time: float | None = None
+    agent_version: str | None = None
+
+
 class StatusResponse(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -138,6 +205,8 @@ class StatusResponse(BaseModel):
     map: ActiveMap | None = None
     topics: TopicsInfo = Field(default_factory=TopicsInfo)
     goal: GoalInfo = Field(default_factory=GoalInfo)
+    mission: MissionInfo = Field(default_factory=MissionInfo)
     map_load: MapLoadInfo = Field(default_factory=MapLoadInfo)
     map_publishers: list[str] = Field(default_factory=list)
     tf: dict | None = None
+    velocity: VelocityInfo = Field(default_factory=VelocityInfo)

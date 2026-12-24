@@ -1,88 +1,86 @@
 # Troubleshooting
 
-Hard-won issues from bringing this up on a Raspberry Pi 5 (Ubuntu 24.04).
+## 1. `docker compose build` fails: `image "navbot:jazzy": already exists`
 
-## 1. `docker compose build` fails with `image "navbot:jazzy": already exists`
+`build:` must be on one service only (`bringup`); other services reference
+`image:`. Then `docker compose build`.
 
-Cause: `build:` was attached to multiple services sharing one image tag, so
-Compose built the same tag concurrently and one export collided.
+## 2. `docker compose up` hangs creating a container
 
-Fix: attach `build:` to **one** service only (`bringup`); other services just
-reference `image:`. Then `docker compose build`.
+- Corrupt image from a racing build (see 1): `docker rmi -f navbot:jazzy && docker compose build`.
+- First unpack after a build is slow on eMMC/SD (containerd image store): let it
+  finish; don't Ctrl-C.
+- A killed `up`/`build` can linger and race a retry. Find and kill it by PID,
+  then `sudo systemctl restart containerd docker`. Don't `pkill -f 'docker compose up'`
+  from a shell whose own command contains that literal.
 
-## 2. `docker run` / `docker compose up` hangs creating a container
+## 3. `Package 'navbot_docker_bringup' not found`
 
-Symptoms: no containers listed, load spikes, several `unpigz -d -c` processes
-under containerd; or a "container name already in use" error for a container
-`docker ps -a` cannot see.
+Built with `colcon build --symlink-install` then `rm -rf build`. Use a plain
+install and scan only `src/`:
 
-Causes / fixes:
-- **Corrupt image from a racing build** (see #1): rebuild cleanly.
-  `docker rmi -f navbot:jazzy && docker compose build`.
-- **Containerd image store unpacking on a slow SD card**: the first run after a
-  build unpacks layer tarballs (can take ~1-2 min). Let it finish; don't Ctrl-C.
-- **Killed `up`/`build` left a linger process**: a timed-out SSH command can
-  leave `docker compose up` running, which then races the retry and produces
-  phantom name conflicts. Find and kill it by PID, then restart the runtime:
-  ```bash
-  ps -eo pid,etime,cmd | grep -E '[d]ocker[ -]compose'
-  kill -9 <pids>
-  sudo systemctl restart containerd docker
-  ```
-  Note: don't `pkill -f 'docker compose up'` in a shell whose own command line
-  also contains that literal — it matches and kills itself. Use explicit PIDs or
-  bracketed patterns (`'docker compose u[p]'`) in a *separate* command.
-
-## 3. Container workspace broken: `Package 'navbot_docker_bringup' not found`
-
-Cause: built with `colcon build --symlink-install` and then `rm -rf build`, which
-invalidates the develop-mode hooks in `install/setup.bash`.
-
-Fix: in the Dockerfile use a plain install and scan only `src/`:
 ```dockerfile
-RUN . /opt/ros/jazzy/setup.sh && \
-    colcon build --base-paths src && \
-    rm -rf build log
+RUN . /opt/ros/jazzy/setup.sh && colcon build --base-paths src && rm -rf build log
 ```
-`--base-paths src` also prevents `colcon` from treating the vendored
-`third_party/YbImuLib` (bare `setup.py`) as a package.
 
-## 4. Host/laptop cannot see container topics
+`--base-paths src` also avoids treating vendored `third_party/YbImuLib` as a
+package.
 
-Symptom: inter-container DDS works (icp consumes `/scan`), but `ros2 topic list`
-on the host shows nothing/partial.
+## 4. Host/laptop cannot see topics
 
-Cause: DDS discovery range over Wi-Fi.
+Inter-container DDS works but the host sees nothing/partial → discovery range
+over Wi-Fi. Set `ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET` for every participant (set
+in `compose.yaml`; export it on the laptop too), same `ROS_DOMAIN_ID=0` and
+`RMW_IMPLEMENTATION=rmw_fastrtps_cpp`.
 
-Fix: `ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET` for every participant (it is set in
-`compose.yaml`; export it on the laptop too), same `ROS_DOMAIN_ID` (0), same
-`RMW_IMPLEMENTATION` (`rmw_fastrtps_cpp`).
+## 5. Device paths missing
 
-## 5. Device paths
+`/dev/mylidar` (CP210x `10c4:ea60`), `/dev/myimu` (CH340 `1a86:7523`),
+`/dev/ttyACM0` (STM32). Check `lsusb`; re-run `scripts/install_udev.sh`. If they
+were absent at container start, drivers fail to open and exit — plug them and
+`docker compose restart bringup`.
 
-- `/dev/mylidar` → CP210x (`10c4:ea60`), `/dev/myimu` → CH340 (`1a86:7523`),
-  `/dev/ttyACM0` → STM32.
-- USB enumeration order may swap `ttyUSB*`; the udev rules key on USB
-  vendor/product, so symlinks stay correct. Re-run `scripts/install_udev.sh`.
+## 6. IMU "dead" at rest
 
-## 6. IMU looks "dead" (gyro all zeros)
+Not a fault: the Yahboom gyro dead-bands at rest (0 below a small rate) and
+reports real rates while moving. Accel is published in m/s².
 
-Not a fault: the Yahboom gyro **dead-bands at rest** (reads 0 below a small rate)
-and reports real rates while moving. Verified: 0 at rest, up to ~0.8 rad/s during
-a rotation. The driver also publishes acceleration in **m/s^2** (the vendor lib
-returns g; the driver converts).
+## 7. ICP stuck / no `odom→base_link`, never localizes
 
-## 7. RTAB-Map warnings
+If ICP started while the lidar was missing it can stay stuck with failed
+registration (`No matches available`) and a drifted guess. Once `/scan` is valid,
+`docker compose restart localization` resets it (nav2 stays up).
+
+## 8. RTAB-Map warnings
 
 - `bag-of-words loop closure detection will be disabled` — expected for
-  lidar-only (no camera). Loop closure uses scan/space proximity with ICP.
-- `Did not receive data since 5 seconds` — check `/scan` and `/odom` are both up
-  and that the `scan` remap is correct; ensure `subscribe_depth/rgb: false`.
+  lidar-only.
+- `Did not receive data since 5 seconds` — check `/scan` and `/odom` are up and
+  the `scan` remap is correct (`subscribe_depth/rgb: false`).
 
-## 8. Behavior notes carried over from the native setup
+## 9. nav2 down (`mode: unknown`, `nav2_active: null`)
 
-- The old RF2O + EKF chain produced translation rotated relative to physical
-  motion (RF2O ignores `scan.angle_min` and assumes index N/2 = forward). It was
-  replaced by RTAB-Map + ICP; do not resurrect RF2O for this robot.
-- `slam_toolbox` alone does not localize without a moving odometry source;
-  that's why RTAB-Map (`icp_odometry`) is used here.
+Usually the static backend cannot load the map. In
+`docker compose logs localization` look for
+`Failed to load map yaml file: /root/.ros/active_map.yaml`. `active_map.yaml` is
+a pointer written by `navbot-moded`; if no map was ever selected, select one:
+
+```bash
+curl -s -XPOST -d '{"name":"maps/<name>"}' http://127.0.0.1:8091/maps/select
+```
+
+nav2 core runs continuously; mode/map switches only recreate `localization`. On a
+fresh boot with no map, `navbot-moded` starts exploration (RTAB-Map).
+
+## 10. `map mode helper unavailable (connection refused)`
+
+The agent calls the host helper at `127.0.0.1:8091`. If it is missing/crashed:
+
+```bash
+systemctl status navbot-moded --no-pager
+curl -s http://127.0.0.1:8091/healthz
+journalctl -u navbot-moded -n 30 --no-pager
+```
+
+`PermissionError: .../data/localization/maps` means Docker created the data dir
+root-owned; `chown -R <user>:<user> data/localization` then restart the helper.

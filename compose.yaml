@@ -16,10 +16,12 @@ x-ros: &ros
   image: drone:jazzy
   network_mode: host
   ipc: host
-  # Bring the stack back up automatically on boot / daemon restart. The
-  # `navbot.service` systemd unit (see scripts/navbot.service) also runs
-  # `docker compose --profile nav up -d` at boot and waits for the serial devices.
-  restart: unless-stopped
+  # Do not let Docker auto-start the stack on daemon/boot restart: there is
+  # no RTC and no NTP wait in docker.service, so containers can start hours
+  # behind and a later NTP step breaks tf/ICP/AMCL. `navbot.service` waits for
+  # NTP + serial devices and starts the profile via compose. on-failure still
+  # restarts crashed processes without re-starting on daemon reboot.
+  restart: on-failure:5
   environment: *ros-env
 
 # Config/launch are bind-mounted over the installed copies so edits apply with
@@ -135,6 +137,8 @@ services:
       NAVBOT_MODED_URL: ${NAVBOT_MODED_URL:-http://127.0.0.1:8091}
       NAVBOT_API_PORT: "8080"
       NAVBOT_API_TOKEN: ${NAVBOT_API_TOKEN:-}
+      NAVBOT_API_USER: ${NAVBOT_API_USER:-}
+      NAVBOT_API_PASSWORD: ${NAVBOT_API_PASSWORD:-}
       NAVBOT_API_CORS_ORIGINS: ${NAVBOT_API_CORS_ORIGINS:-}
       NAVBOT_ENABLE_TF: ${NAVBOT_ENABLE_TF:-1}
       NAVBOT_PREVIEW_CACHE: /tmp/navbot-previews

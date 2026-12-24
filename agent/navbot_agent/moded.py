@@ -79,3 +79,22 @@ def stop_exploration() -> dict:
 def stop_mapping(name: str | None = None) -> dict:
     payload = {"name": name} if name else {}
     return _request("/mapping/stop", payload, timeout=150)
+
+
+def save_mission(name: str, map_name: str, waypoints: list[dict]) -> dict:
+    return _request(
+        "/missions/save",
+        {"name": name, "map": map_name, "waypoints": waypoints},
+        timeout=30)
+
+
+def delete_mission(name: str) -> dict:
+    return _request("/missions/delete", {"name": name}, timeout=30)
+
+
+def system_info() -> dict:
+    return _request("/system/info", None, timeout=8)
+
+
+def shutdown_host() -> dict:
+    return _request("/system/shutdown", {}, timeout=10)
