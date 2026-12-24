@@ -6,7 +6,7 @@ repository is organised as a **shared core** plus **per-platform overlays**:
 | Platform | Hardware / stack | Image | Docs |
 |---|---|---|---|
 | `navbot` | Wheeled/omni base: STM32, Yahboom IMU, LD06, optional OpenManipulator-X arm + teleop API | `navbot:jazzy` | [`platforms/navbot/README.md`](platforms/navbot/README.md) |
-| `drone` | LiDAR drone: Radxa A7S, ArduPilot DDS / micro-ROS, `drone_bridge` | `drone:jazzy` | [`platforms/drone/README.md`](platforms/drone/README.md) |
+| `drone` | LiDAR drone: Raspberry Pi 5, Matek H743-SLIM V3, ArduPilot DDS / micro-ROS, RPLIDAR S3 | `drone:jazzy` | [`platforms/drone/README.md`](platforms/drone/README.md) |
 | `lite3` | Deeplab Lite3: Jetson, UDP motion host, RPLIDAR S3, `transfer` | `lite3:jazzy` | [`platforms/lite3/README.md`](platforms/lite3/README.md) |
 
 Each platform builds its **own image and Compose stack** from only `core/` plus
@@ -75,12 +75,14 @@ git clone --recurse-submodules git@github.com:N-rwal/navbot_docker.git
 git submodule update --init --recursive
 # only your platform's submodule:
 git submodule update --init platforms/navbot/ros/src/ld06          # navbot LD06
-git submodule update --init platforms/drone/ros/src/ld06          # drone LD06
-git submodule update --init platforms/lite3/ros/src/sllidar_ros2  # lite3 RPLIDAR
+git submodule update --init platforms/drone/ros/src/ld06          # drone old LD06 (unused)
+git submodule update --init platforms/drone/ros/src/sllidar_ros2  # drone RPLIDAR S3
+git submodule update --init platforms/lite3/ros/src/sllidar_ros2  # lite3 RPLIDAR S3
 ```
 
 Submodules: `platforms/navbot/ros/src/ld06` and `platforms/drone/ros/src/ld06`
-(both → `N-rwal/ld06`) and `platforms/lite3/ros/src/sllidar_ros2`
+(both → `N-rwal/ld06`; drone's is kept but disabled in the image) plus
+`platforms/drone/ros/src/sllidar_ros2` and `platforms/lite3/ros/src/sllidar_ros2`
 (→ `N-rwal/sllidar_ros2`).
 
 ## Change workflow
@@ -118,3 +120,7 @@ sudo systemctl restart navbot navbot-moded
 - Existing robots keep their repo paths (`~/navbot_docker`,
   `/home/radxa/drone_docker`, `~/lite3_docker`); platform systemd units under
   `platforms/<p>/scripts/` reference those paths and set `NAVBOT_PLATFORM`.
+- ROS 2 DDS is localhost-only per robot (`ROS_DOMAIN_ID=0`,
+  `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`, `ROS_LOCALHOST_ONLY=1`) so
+  robots on the same LAN never mix `/tf`, `/scan` or `/map`; external access
+  is through the HTTP agent / navui gateway.

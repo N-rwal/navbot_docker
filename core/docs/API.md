@@ -122,8 +122,9 @@ agent; writes go through `navbot-moded`). A mission is bound to a saved map.
 
 ## Camera stream
 
-The camera is not served by the robot agent; see `docs/CAMERA.md` for the
-navui CT go2rtc endpoints (MSE/WebRTC) and on-demand behavior.
+The robot agent does not serve cameras. The navui gateway stores per-robot
+camera URLs and registers dynamic go2rtc streams (`navui_cam_<id>`); the UI
+plays them via the CT `/cam/stream.html?src=...&mode=mse` proxy.
 
 ## Common status codes
 

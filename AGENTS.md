@@ -25,6 +25,12 @@ stacks.
   compose.yaml -f platforms/<p>/compose.override.yaml [--env-file .env]`.
 - Data (`data/localization/...`), root `.env`, and root `.platform` are untracked
   and live at the repo root on each robot.
+- Base `compose.yaml` keeps DDS loopback-only (`ROS_DOMAIN_ID=0`,
+  `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`, `ROS_LOCALHOST_ONLY=1`); platform
+  overrides that duplicate the ROS env block must keep the same values.
+- Map bundle sync: `GET/PUT /api/v1/maps/<name>/bundle` (deterministic tar.gz +
+  manifest/hash; import via `navbot-moded` only for `maps/<name>`, refuses
+  existing/active/mapping; `.db` included when present).
 - Submodules: `platforms/navbot/ros/src/ld06`, `platforms/drone/ros/src/ld06`
   (both → `N-rwal/ld06`), `platforms/lite3/ros/src/sllidar_ros2`.
   They are compiled into the image; config/launch dirs are bind-mounted.
