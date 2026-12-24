@@ -106,8 +106,9 @@ ros2 topic echo /joint_states --once
 ros2 topic echo /dynamixel_hardware_interface/dxl_state --once
 ```
 
-From the host/laptop on the same DDS network (`ROS_DOMAIN_ID=0`,
-`rmw_fastrtps_cpp`):
+From inside a robot container (DDS is localhost-only: `ROS_DOMAIN_ID=0`,
+`ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`, `ROS_LOCALHOST_ONLY=1`,
+`rmw_fastrtps_cpp`; `docker exec -it navbot-arm bash` and source `/opt/ros/jazzy/setup.bash`):
 
 ```bash
 # arm trajectory (radians) — example: hold current zero pose

@@ -222,12 +222,15 @@ browser calls.
 Install once with `./platforms/navbot/scripts/install_udev.sh`. USB order can swap `ttyUSB*`; the
 rules key on vendor/product.
 
-## Laptop RViz
+## Local RViz / CLI
+
+DDS is localhost-only per robot (`ROS_DOMAIN_ID=0`,
+`ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`, `ROS_LOCALHOST_ONLY=1`); access
+from outside goes through the HTTP API/UI. For RViz/CLI on the robot:
 
 ```bash
-export ROS_DOMAIN_ID=0
-export ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET
-rviz2
+docker exec -it navbot-bringup bash -lc \
+  "source /opt/ros/jazzy/setup.bash && export ROS_DOMAIN_ID=0 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST ROS_LOCALHOST_ONLY=1 && rviz2"
 ```
 
 Fixed frame `map`; add Map `/map`, LaserScan `/scan`, TF. For goals from a

@@ -66,7 +66,9 @@ public repo — keep secrets out).
   localized map and no active goal/mission. Active missions can be paused,
   resumed, canceled, and toggled to loop from the last waypoint.
 - `network_mode: host`, `ipc: host`, DDS `ROS_DOMAIN_ID=0`,
-  `ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`.
+  `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`, `ROS_LOCALHOST_ONLY=1`.
+  DDS is localhost-only per robot so LAN robots cannot mix topics; external
+  access is via the HTTP API (port 8080).
 
 ## Commands
 

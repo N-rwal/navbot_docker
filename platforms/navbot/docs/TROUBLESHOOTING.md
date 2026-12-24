@@ -28,10 +28,10 @@ package.
 
 ## 4. Host/laptop cannot see topics
 
-Inter-container DDS works but the host sees nothing/partial → discovery range
-over Wi-Fi. Set `ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET` for every participant (set
-in `compose.yaml`; export it on the laptop too), same `ROS_DOMAIN_ID=0` and
-`RMW_IMPLEMENTATION=rmw_fastrtps_cpp`.
+Expected: DDS is localhost-only on the robot (`ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`,
+`ROS_LOCALHOST_ONLY=1`, `ROS_DOMAIN_ID=0`) so robots sharing a LAN cannot mix
+`/tf`, `/scan` or `/map`. Use the HTTP API/UI from outside; for on-robot CLI use
+`docker exec` inside a container with the same env (`rmw_fastrtps_cpp`).
 
 ## 5. Device paths missing
 
