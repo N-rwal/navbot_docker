@@ -46,6 +46,19 @@ privileged and bind-mounts `/dev` so the udev symlinks are visible.
   STM32 at `/dev/ttyACM0`.
 - Image `navbot:jazzy` (~1.4 GB).
 
+## Submodule
+
+The LD06 driver is a submodule (`platforms/navbot/ros/src/ld06` →
+`N-rwal/ld06`, public HTTPS):
+
+```bash
+git clone --recurse-submodules git@github.com:N-rwal/navbot_docker.git
+# or, in an existing checkout:
+git submodule update --init platforms/navbot/ros/src/ld06
+```
+
+It is compiled into the image; bumping the submodule pointer needs `./nb build`.
+
 ## Quick start
 
 ```bash
@@ -141,7 +154,8 @@ go2rtc/nginx config and on-demand behavior.
 | `compose.yaml` | services, launch args, DDS env, mounts |
 | `platforms/navbot/ros/src/navbot_docker_bringup/launch/` | per-service launches (`bringup`, `localization`, `navigation`) |
 | `platforms/navbot/ros/src/navbot_docker_bringup/config/` | `motor_params.yaml`, `imu_filter_param.yaml`, `ekf.yaml`, `nav2_params.yaml` |
-| `core/ros/src/navbot_goal_bridge/`, `platforms/navbot/ros/src/stm32_omni_driver/`, `platforms/navbot/ros/src/imu_ros2_device/`, `platforms/navbot/ros/src/ld06/` | ROS nodes/drivers |
+| `platforms/navbot/ros/src/ld06/` | LD06 driver submodule (`ldlidar`, `N-rwal/ld06`, build-time) |
+| `core/ros/src/navbot_goal_bridge/`, `platforms/navbot/ros/src/stm32_omni_driver/`, `platforms/navbot/ros/src/imu_ros2_device/` | ROS nodes/drivers |
 | `core/agent/navbot_agent/` | HTTP API + PGM previews |
 | `core/scripts/navbot-moded.py`, `platforms/navbot/scripts/navbot.service`, `platforms/navbot/scripts/navbot-moded.service`, `platforms/navbot/scripts/navbot-arm.service` | host helper + boot units |
 | `docs/` | `API.md`, `CAMERA.md`, `ARM.md`, `OPERATIONS.md`, `TROUBLESHOOTING.md` |

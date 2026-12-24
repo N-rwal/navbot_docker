@@ -25,7 +25,8 @@ stacks.
   compose.yaml -f platforms/<p>/compose.override.yaml [--env-file .env]`.
 - Data (`data/localization/...`), root `.env`, and root `.platform` are untracked
   and live at the repo root on each robot.
-- Submodules: `platforms/drone/ros/src/ld06`, `platforms/lite3/ros/src/sllidar_ros2`.
+- Submodules: `platforms/navbot/ros/src/ld06`, `platforms/drone/ros/src/ld06`
+  (both → `N-rwal/ld06`), `platforms/lite3/ros/src/sllidar_ros2`.
   They are compiled into the image; config/launch dirs are bind-mounted.
 - Long-lived branch is `main` (all platforms). Pre-restructure branches are
   archived as tags `archive/pre-restructure-{main,drone,lite3}`.

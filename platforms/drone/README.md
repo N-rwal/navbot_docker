@@ -169,20 +169,22 @@ the local `navigate_to_pose` action. Laptop RViz: `ROS_DOMAIN_ID=0`,
 | `core/ros/src/navbot_goal_bridge/` | `/goal_pose` → `navigate_to_pose` |
 | `platforms/drone/scripts/udev/lidar.rules` | `/dev/mylidar` (authoritative) |
 | `platforms/drone/docker/Dockerfile.micro-ros`, `platforms/drone/docker/micro-ros-entrypoint.sh` | micro-ROS agent image (Jazzy + `ardupilot_msgs`) |
-| `compose.yaml` | services, launch args, DDS env, mounts |
+| `compose.yaml` + `platforms/drone/compose.override.yaml` | services, launch args, DDS env, mounts |
 
 ## Layout
 
 ```
 compose.yaml
-platforms/drone/docker/Dockerfile, Dockerfile.agent, Dockerfile.micro-ros, entrypoint.sh, micro-ros-entrypoint.sh
-agent/navbot_agent/            # HTTP agent (inherited, FastAPI + rclpy)
+platforms/drone/compose.override.yaml
+platforms/drone/docker/Dockerfile, Dockerfile.micro-ros, micro-ros-entrypoint.sh
+core/docker/Dockerfile.agent, entrypoint.sh
+core/agent/navbot_agent/       # shared HTTP agent (FastAPI + rclpy)
 platforms/drone/ros/src/drone_bridge/              # dds_bridge, imu_bridge, vision_bridge
 platforms/drone/ros/src/ld06/                      # LD06 driver submodule (N-rwal/ld06)
 platforms/drone/ros/src/navbot_docker_bringup/     # launches + configs
 core/ros/src/navbot_goal_bridge/
 platforms/drone/scripts/       # udev + systemd units (moded helper is core/scripts/)
-docs/
+platforms/drone/docs/
 ```
 
 ## Open items

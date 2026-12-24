@@ -73,12 +73,15 @@ secrets overrides.
 git clone --recurse-submodules git@github.com:N-rwal/navbot_docker.git
 # or, in an existing checkout:
 git submodule update --init --recursive
-# only your platform's submodule (drone: ld06, lite3: sllidar_ros2):
-git submodule update --init platforms/drone/ros/src/ld06
+# only your platform's submodule:
+git submodule update --init platforms/navbot/ros/src/ld06          # navbot LD06
+git submodule update --init platforms/drone/ros/src/ld06          # drone LD06
+git submodule update --init platforms/lite3/ros/src/sllidar_ros2  # lite3 RPLIDAR
 ```
 
-Submodules live under `platforms/drone/ros/src/ld06` and
-`platforms/lite3/ros/src/sllidar_ros2`.
+Submodules: `platforms/navbot/ros/src/ld06` and `platforms/drone/ros/src/ld06`
+(both → `N-rwal/ld06`) and `platforms/lite3/ros/src/sllidar_ros2`
+(→ `N-rwal/sllidar_ros2`).
 
 ## Change workflow
 

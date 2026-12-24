@@ -1,10 +1,10 @@
 # lite3_docker
 
 Containerized ROS 2 Jazzy navigation stack for the **Deeplab Lite3**
-quadruped. Fork of [`navbot_docker`](https://github.com/N-rwal/navbot_docker):
-the wheeled STM32/Yahboom base is replaced by the Lite3 **UDP link to the
-motion host** (`transfer`), an **RPLIDAR S3**, and the motion host's **body
-IMU**. The old `rf2o_laser_odometry` + custom `lite3_nav` launch sprawl is gone.
+quadruped — the `lite3` platform in the shared `navbot_docker` repo. The
+wheeled STM32/Yahboom base is replaced by the Lite3 **UDP link to the motion
+host** (`transfer`), an **RPLIDAR S3**, and the motion host's **body IMU**.
+The old `rf2o_laser_odometry` + custom `lite3_nav` launch sprawl is gone.
 
 The stack runs **LiDAR ICP odometry** fused with the body IMU in an **EKF**,
 and **Nav2** for planar navigation, with **RTAB-Map** for mapping. Velocity
@@ -145,22 +145,24 @@ and no other goal/mission; active missions can loop from waypoint 1.
 | `platforms/lite3/ros/src/sllidar_ros2/` | RPLIDAR S3 driver (submodule) |
 | `core/ros/src/navbot_goal_bridge/` | `/goal_pose` → `navigate_to_pose` |
 | `platforms/lite3/scripts/udev/lidar.rules` | `/dev/mylidar` |
-| `compose.yaml` | services, launch args, DDS env, mounts |
+| `compose.yaml` + `platforms/lite3/compose.override.yaml` | services, launch args, DDS env, mounts |
 
 ## Layout
 
 ```
 compose.yaml
-platforms/lite3/docker/Dockerfile, Dockerfile.agent, entrypoint.sh
-agent/navbot_agent/            # HTTP agent (inherited, FastAPI + rclpy)
+platforms/lite3/compose.override.yaml
+platforms/lite3/docker/Dockerfile
+core/docker/Dockerfile.agent, entrypoint.sh
+core/agent/navbot_agent/       # shared HTTP agent (FastAPI + rclpy)
 platforms/lite3/ros/src/transfer/                  # UDP <-> ROS bridge (compiled)
-platforms/lite3/ros/platforms/lite3/ros/src/transfer_interfaces/       # MotionSimpleCMD / MotionComplexCMD
+platforms/lite3/ros/src/transfer_interfaces/       # MotionSimpleCMD / MotionComplexCMD
 platforms/lite3/ros/src/sllidar_ros2/              # RPLIDAR driver submodule
 platforms/lite3/ros/src/lite3_nodes/               # heartbeat + nav-mode bring-up
 platforms/lite3/ros/src/navbot_docker_bringup/     # launches + configs + reference map
 core/ros/src/navbot_goal_bridge/
 platforms/lite3/scripts/       # udev + systemd units (moded helper is core/scripts/)
-docs/
+platforms/lite3/docs/
 ```
 
 ## Open items

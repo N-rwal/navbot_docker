@@ -12,6 +12,10 @@ public repo — keep secrets out).
 - One-time per checkout: `echo navbot > .platform` (or export
   `NAVBOT_PLATFORM=navbot`) so `./nb` selects this platform. Shared code is in
   `core/`; navbot assets in `platforms/navbot/`.
+- **LiDAR driver is a submodule**: `platforms/navbot/ros/src/ld06` →
+  `N-rwal/ld06` (public HTTPS). Clone with `--recurse-submodules` or
+  `git submodule update --init platforms/navbot/ros/src/ld06`. It is compiled
+  into the image; bumping the pointer needs `./nb build`.
 
 ## Stack shape
 

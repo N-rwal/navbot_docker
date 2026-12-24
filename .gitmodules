@@ -1,3 +1,6 @@
+[submodule "platforms/navbot/ros/src/ld06"]
+	path = platforms/navbot/ros/src/ld06
+	url = https://github.com/N-rwal/ld06.git
 [submodule "platforms/drone/ros/src/ld06"]
 	path = platforms/drone/ros/src/ld06
 	url = https://github.com/N-rwal/ld06.git
