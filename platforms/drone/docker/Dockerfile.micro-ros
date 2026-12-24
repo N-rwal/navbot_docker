@@ -1,0 +1,33 @@
+ARG ROS_DISTRO=jazzy
+FROM microros/micro-ros-agent:${ROS_DISTRO}
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      git \
+      cmake \
+      build-essential \
+      ros-${ROS_DISTRO}-rosidl-default-generators \
+      ros-${ROS_DISTRO}-rosidl-default-runtime \
+      python3-colcon-common-extensions \
+    && rm -rf /var/lib/apt/lists/*
+
+ARG ARDUPILOT_REF=Copter-4.7.3
+RUN git clone --depth 1 --branch "${ARDUPILOT_REF}" --filter=blob:none --sparse \
+        https://github.com/ArduPilot/ardupilot.git /tmp/ardupilot \
+    && git -C /tmp/ardupilot sparse-checkout set Tools/ros2/ardupilot_msgs \
+    && mkdir -p /ards_ws/src \
+    && cp -r /tmp/ardupilot/Tools/ros2/ardupilot_msgs /ards_ws/src/ \
+    && rm -rf /tmp/ardupilot
+
+RUN . /opt/ros/${ROS_DISTRO}/setup.sh && \
+    cd /ards_ws && \
+    colcon build --packages-select ardupilot_msgs \
+      --cmake-args=-DCMAKE_BUILD_TYPE=Release && \
+    rm -rf build log
+
+COPY platforms/drone/docker/micro-ros-entrypoint.sh /micro-ros-entrypoint.sh
+RUN chmod +x /micro-ros-entrypoint.sh
+
+ENTRYPOINT ["/micro-ros-entrypoint.sh"]
+CMD ["serial", "-b", "1500000", "-D", "/dev/ttyAS2"]

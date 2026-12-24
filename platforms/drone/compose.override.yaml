@@ -1,0 +1,41 @@
+# Drone platform overrides: LiDAR/ArduPilot DDS stack (micro-ROS + drone_bridge).
+
+services:
+  # micro-ROS agent: bridges the FC DDS serial link (SERIAL6, 1.5 Mbaud) to
+  # ROS 2. 1.5 Mbaud because the Radxa UART2 clock is 24 MHz and cannot do
+  # 921600 (sunxi uart-ng needs >=30 MHz).
+  micro-ros:
+    build:
+      context: .
+      dockerfile: platforms/drone/docker/Dockerfile.micro-ros
+    image: drone-micro-ros:jazzy
+    container_name: drone-micro-ros
+    network_mode: host
+    ipc: host
+    restart: unless-stopped
+    privileged: true
+    volumes:
+      - /dev:/dev
+    environment:
+      ROS_DOMAIN_ID: "0"
+      ROS_AUTOMATIC_DISCOVERY_RANGE: "SUBNET"
+      RMW_IMPLEMENTATION: rmw_fastrtps_cpp
+      RCUTILS_COLORIZED_OUTPUT: "1"
+      ROS_LOG_DIR: /tmp/roslog
+      PYTHONDONTWRITEBYTECODE: "1"
+      MICROROS_DISABLE_SHM: "1"
+    command: ["serial", "-b", "1500000", "-D", "/dev/ttyAS2"]
+
+  bringup:
+    volumes:
+      - ./platforms/drone/ros/src/drone_bridge/drone_bridge:/ws/install/drone_bridge/lib/python3.12/site-packages/drone_bridge:ro
+
+  localization:
+    volumes:
+      - ./platforms/drone/ros/src/drone_bridge/drone_bridge:/ws/install/drone_bridge/lib/python3.12/site-packages/drone_bridge:ro
+    command: ros2 launch navbot_docker_bringup localization.launch.py slam:=${NAVBOT_SLAM:-false} use_ekf:=${NAVBOT_USE_EKF:-true} map_yaml:=${NAVBOT_MAP_YAML:-/root/.ros/active_map.yaml}
+
+  mapping:
+    volumes:
+      - ./platforms/drone/ros/src/drone_bridge/drone_bridge:/ws/install/drone_bridge/lib/python3.12/site-packages/drone_bridge:ro
+    command: ros2 launch navbot_docker_bringup localization.launch.py slam:=true use_ekf:=true database_path:=${NAVBOT_MAP_DB:-/root/.ros/navbot_rtabmap.db}

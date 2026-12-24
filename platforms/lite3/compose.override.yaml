@@ -1,0 +1,17 @@
+# Lite3 platform overrides: UDP motion bridge, RPLIDAR S3, lite3_nodes.
+
+services:
+  bringup:
+    volumes:
+      - ./platforms/lite3/ros/src/lite3_nodes/lite3_nodes:/ws/install/lite3_nodes/lib/python3.12/site-packages/lite3_nodes:ro
+    command: >-
+      ros2 launch navbot_docker_bringup bringup.launch.py
+      lidar_port:=${LITE3_LIDAR_PORT:-/dev/ttyUSB0}
+      motion_ip:=${LITE3_MOTION_IP:-192.168.1.120}
+      enable_nav_mode:=${LITE3_NAV_MODE:-true}
+
+  localization:
+    command: ros2 launch navbot_docker_bringup localization.launch.py slam:=${NAVBOT_SLAM:-false} use_ekf:=${NAVBOT_USE_EKF:-true} map_yaml:=${NAVBOT_MAP_YAML:-/root/.ros/active_map.yaml}
+
+  mapping:
+    command: ros2 launch navbot_docker_bringup localization.launch.py slam:=true use_ekf:=true database_path:=${NAVBOT_MAP_DB:-/root/.ros/navbot_rtabmap.db}

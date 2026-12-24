@@ -1,144 +1,68 @@
 # AGENTS.md
 
-Operational notes for agent sessions working on this repo (navbot Docker stack;
-public repo — keep secrets out).
+Operational notes for agent sessions working in this repo (public repo — keep
+secrets out). The repo is a shared core + per-platform overlays for three robot
+stacks.
 
-## Host / repo
+## Layout / rules
 
-- Host: aarch64 Linux SBC with Docker Engine + Compose v2. Service units default
-  to user `vrtb`; adjust `User`/paths for another robot user.
-- Repo on the robot: `~/navbot_docker`, branch `main`, upstream
-  `git@github.com:N-rwal/navbot_docker.git`.
+- `core/` is platform-neutral and must stay that way: `core/agent/navbot_agent`
+  (FastAPI + rclpy), `core/docker/Dockerfile.agent`, `core/ros/src/`
+  (`navbot_goal_bridge`), `core/scripts/navbot-moded.py`, `core/docs/API.md`.
+- `platforms/<navbot|drone|lite3>/` owns everything platform-specific:
+  `compose.override.yaml`, `platform.env`, `docker/`, `ros/src/` (ROS packages
+  and node configs/launch files), `scripts/` (systemd/udev), `docs/`,
+  `.env.example`. Only that platform's Dockerfile copies it into its image.
+- Base `compose.yaml` defines shared services (`bringup`, `localization`,
+  `mapping`, `navigation`, `agent`); platform overrides add commands, mounts,
+  env, and extra services (`drone/micro-ros`, `navbot/arm`).
+- Platform-only agent features use the extension seam: `platforms/navbot/agent-ext`
+  is mounted at `/app/agent/navbot_agent/platform_ext` (implements
+  `StateExtension`, `NodeExtension`, `register_routes`). Core detects it if
+  present; never fork core agent files per platform.
+- Platform selection: `./nb` reads `$NAVBOT_PLATFORM` or `./.platform`, loads
+  `platforms/<p>/platform.env`, then runs `docker compose -p <project> -f
+  compose.yaml -f platforms/<p>/compose.override.yaml [--env-file .env]`.
+- Data (`data/localization/...`), root `.env`, and root `.platform` are untracked
+  and live at the repo root on each robot.
+- Submodules: `platforms/drone/ros/src/ld06`, `platforms/lite3/ros/src/sllidar_ros2`.
+  They are compiled into the image; config/launch dirs are bind-mounted.
+- Long-lived branch is `main` (all platforms). Pre-restructure branches are
+  archived as tags `archive/pre-restructure-{main,drone,lite3}`.
 
-## Stack shape
-
-- Images: `navbot:jazzy` (ROS 2 Jazzy + RTAB-Map + nav2 + robot_localization),
-  `navbot-agent:jazzy` (agent; `FROM navbot:jazzy` + FastAPI/uvicorn).
-- Services: `bringup`, `localization`, `navigation` (profile `nav`; started at
-  boot by `navbot.service`), `agent` (profile `nav`, `:8080`), `mapping`
-  (profile `mapping`, RTAB-Map session, no restart), `arm` (profile `arm`,
-  optional OpenManipulator-X control, manual start).
-- `src/navbot_docker_bringup/{config,launch}` are bind-mounted read-only over the
-  installed copies → edits apply with `docker compose restart <service>`; node
-  source changes need a rebuild.
-- `bringup`: LD06 (`/scan`), Yahboom IMU + Madgwick (`/imu/data`), STM32 motor
-  (`/cmd_vel`), static `base_link→laser` / `base_link→imu_link`.
-- `localization`: location backend + `rtabmap_odom/icp_odometry`.
-  `use_ekf:=false` → ICP owns `/odom` + `odom→base_link`; `use_ekf:=true` → EKF
-  owns them. Backend: `slam:=false` → `map_server` + `amcl` (loads
-  `active_map.yaml`); `slam:=true` → RTAB-Map (`/map`, `map→odom`).
-- `navigation`: nav2 core only, always on (`static_map:=false`): MPPI controller,
-  NavFn planner, behaviors, BT navigator, velocity smoother, `goal_pose_bridge`.
-  Consumes `/map` + `map→odom` from `localization`; mode/map switches never
-  restart nav2.
-- `agent`: FastAPI + one rclpy node; pose from `/tf`; no `docker.sock`; modes
-  inferred from ROS + the helper's mapping session marker. Runs missions as
-  sequenced `NavigateToPose` goals (pause/resume/cancel) while idle. Also
-  publishes `/cmd_vel` teleop (`POST /api/v1/teleop`, TTL watchdog, rejected
-  during goals/missions) and controls the arm when present
-  (`GET /api/v1/arm`, `POST /api/v1/arm/joints` via the JTC topic,
-  `POST /api/v1/arm/gripper` via the GripperCommand action, and
-  `POST /api/v1/arm/torque` via the hardware SetBool service; torque change
-  gates joint/gripper commands).
-- Full HTTP API reference: `docs/API.md` (status, teleop, arm, maps, missions,
-  auth, schemas, examples). Camera streaming (go2rtc on navui CT, MSE/WebRTC
-  endpoints, on-demand/no-idle-flux) is in `docs/CAMERA.md`.
-- Auth: disabled when `NAVBOT_API_TOKEN` and `NAVBOT_API_USER/PASSWORD` are all
-  empty; bearer and/or HTTP Basic otherwise (either accepted if both set).
-  `/api/v1/healthz` stays open. The navui nginx proxy injects Basic credentials
-  server-side.
-- `navbot-moded`: host systemd helper (`127.0.0.1:8091`, docker group) owning
-  mapping start/stop/save, map select/persist, mission save/delete, exploration,
-  boot reconcile. Active map: `data/localization/active_map` (name) +
-  `active_map.yaml` (pointer). Session marker:
-  `data/localization/.navbot-session.json`.
-- Missions: `data/localization/missions/<name>.json` (`name`, bound `map`,
-  ordered `{x,y,yaw}` waypoints); agent reads `/data` ro, writes go through
-  `navbot-moded`. Executing requires the mission's map to be the active,
-  localized map and no active goal/mission. Active missions can be paused,
-  resumed, canceled, and toggled to loop from the last waypoint.
-- `network_mode: host`, `ipc: host`, DDS `ROS_DOMAIN_ID=0`,
-  `ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`.
-
-## Commands
+## Common commands
 
 ```bash
-cd ~/navbot_docker
-docker compose --profile nav up -d
-docker compose ps
-docker compose logs -f --tail=50 localization
-docker compose logs -f --tail=50 navigation
-docker compose restart localization      # reload backend/EKF or reset odom
-docker compose restart bringup           # lidar / imu / motors
-docker compose build                     # single image (bringup)
-docker compose build agent               # after navbot:jazzy exists
-docker compose --profile nav up -d agent
-sudo systemctl status navbot-moded --no-pager
-curl -s http://127.0.0.1:8091/healthz
-sudo systemctl restart navbot
-docker compose --profile nav down
+# select platform once per checkout
+echo navbot > .platform        # or drone / lite3
 
-# teleop / arm (authenticate with -u user:pass or Authorization: Bearer <token>)
-curl -s -u navbot:PASS -H 'Content-Type: application/json' \
-  -d '{"vx":0.1,"vy":0,"wz":0,"ttl_ms":500}' http://127.0.0.1:8080/api/v1/teleop
-curl -s -u navbot:PASS -XPOST http://127.0.0.1:8080/api/v1/teleop/stop
-curl -s -u navbot:PASS http://127.0.0.1:8080/api/v1/arm
-curl -s -u navbot:PASS -H 'Content-Type: application/json' \
-  -d '{"positions":[0.0,0.0,0.0,0.0]}' http://127.0.0.1:8080/api/v1/arm/joints
+./nb config --services                          # validate compose for the platform
+./nb --profile nav --profile mapping --profile arm config
+./nb build                                      # platform ROS image
+./nb build agent                                # shared agent image
+./nb --profile nav up -d
+./nb --profile arm up -d arm                    # navbot only
+./nb ps
+./nb logs -f --tail=80 localization
+./nb restart localization                       # reload EKF/launch
+./nb --profile nav down
 
-# modes via the helper (the agent proxies these on /api/v1)
-curl -s -XPOST -d '{"name":"maps/layer1"}' http://127.0.0.1:8091/maps/select
-curl -s -XPOST http://127.0.0.1:8091/exploration/start
-curl -s -XPOST http://127.0.0.1:8091/exploration/stop
-
-# missions (saved/executed through the agent)
-curl -s http://127.0.0.1:8080/api/v1/missions
-curl -s -XPOST http://127.0.0.1:8080/api/v1/missions/<name>/execute
-curl -s -XPOST http://127.0.0.1:8080/api/v1/missions/<name>/pause
-curl -s -XPOST http://127.0.0.1:8080/api/v1/missions/<name>/cancel
+# validation
+python3 -m py_compile core/agent/navbot_agent/*.py core/scripts/navbot-moded.py platforms/navbot/agent-ext/*.py
+pytest core/agent/tests
 ```
 
-## Devices
+## Workflow reminders
 
-`/dev/mylidar` (LD06, CP210x), `/dev/myimu` (IMU, CH340), `/dev/ttyACM0` (STM32),
-`/dev/openmanipulator` (FT232H `0403:6014`, latency_timer=1); installed by
-`scripts/install_udev.sh`.
-
-## Robot arm (`navbot-arm`)
-
-- Image `navbot-arm:jazzy` built from `docker/Dockerfile.arm` (separate from
-  `navbot:jazzy`; clones pinned ROBOTIS jazzy packages at build time and copies
-  the local xacros in `arm/`). Profile `arm`, manual start, `restart: "no"`.
-- `docker compose build arm && docker compose --profile arm up -d arm`.
-  Install `scripts/navbot-arm.service` (adjust user/paths) and enable it for
-  conditional boot start when `/dev/openmanipulator` exists.
-  Stop with `docker compose --profile arm stop arm` (service uses
-  `stop_signal: SIGINT` so Torque OFF is written).
-- Default active xacro enables torque and holds pose; passive mode via
-  `NAVBOT_ARM_CONTROL_TYPE=open_manipulator_x_position_local_passive`.
-- Calibration offsets (ID10 yaw, ID12 joint3, XL430 gripper) and details:
-  `docs/ARM.md`.
-
-## Key gotchas
-
-- Build only on `bringup` (one image tag); `colcon` must be a plain
-  `--base-paths src` build (not `--symlink-install`).
-- Don't interrupt the first image unpack; a corrupt image needs
-  `docker rmi -f navbot:jazzy` + rebuild.
-- nav2 core is always on; only `localization` (or `mapping`) is recreated on
-  mode/map changes. Never run two `/map`/`map→odom` or odometry TF owners.
-- Static map switch hot-loads via `map_server/load_map`; from exploration/down
-  it recreates `localization`. AMCL starts at `(0,0,0)` on a localization
-  restart — re-seed with **Set pose**.
-- Mapping keeps nav2 running; `mode=mapping` comes from the session marker (goals
-  rejected). `Stop & save` marks the saved map active and restores the static
-  backend.
-- Fresh boot: active map → static backend; no map → exploration.
-- `goal_pose_bridge` maps `/goal_pose` → `NavigateToPose`; from a non-Jazzy PC
-  use RViz "2D Goal Pose", not the nav2 panel.
-- No `twist_mux`: nav2 and teleop both publish `/cmd_vel`; supervise motion.
-- `navbot.service` waits for NTP + serial devices at boot; restart it after a
-  rebuild or if TF timestamps look stale after boot.
-- If serial devices were missing at container start, bringup drivers fail to
-  open and ICP can sit in a failed/drifted state: plug devices, then
-  `docker compose restart bringup` and `docker compose restart localization`.
+- Core API/agent change: rebuild only `agent` (`./nb build agent`) and recreate
+  it (`./nb --profile nav up -d agent`); no colcon rebuild.
+- Core host helper change: restart `navbot-moded` systemd unit; it invokes `./nb`.
+- Platform config/launch change: edit under `platforms/<p>/ros/src/navbot_docker_bringup/{config,launch}`
+  and `./nb restart <service>` (bind-mounted).
+- Platform package/Dockerfile/submodule change: `./nb build` on the robot.
+- Keep systemd units in `platforms/<p>/scripts/` in sync with repo paths
+  (`<repo>/nb`, `<repo>/core/scripts/navbot-moded.py`) and `NAVBOT_PLATFORM`.
+- Do not reintroduce `docker compose` directly without the platform override;
+  use `./nb`.
+- Workstation is x86_64; target images are arm64. Build on the robot or with
+  buildx/qemu; locally validate syntax/tests and `./nb config`.

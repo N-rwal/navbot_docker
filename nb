@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Platform-aware docker compose wrapper.
+#
+# Platform selection: $NAVBOT_PLATFORM, else the first line of ./.platform.
+# Loads platforms/<platform>/platform.env defaults (caller environment wins),
+# then runs docker compose with the shared base + platform override.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+platform="${NAVBOT_PLATFORM:-}"
+if [ -z "$platform" ] && [ -f "$root/.platform" ]; then
+  platform="$(head -n1 "$root/.platform" | tr -d '[:space:]')"
+fi
+if [ -z "$platform" ]; then
+  choices="$(ls "$root/platforms" | tr '\n' ' ')"
+  echo "nb: select a platform with NAVBOT_PLATFORM=<name> or $root/.platform (choices: $choices)" >&2
+  exit 2
+fi
+
+platform_env="$root/platforms/$platform/platform.env"
+if [ ! -f "$platform_env" ]; then
+  echo "nb: unknown platform '$platform' (no $platform_env)" >&2
+  exit 2
+fi
+
+export NAVBOT_PLATFORM="$platform"
+while IFS='=' read -r key value; do
+  case "$key" in ''|\#*) continue ;; esac
+  if [ -z "${!key+x}" ]; then
+    export "$key=$value"
+  fi
+done < "$platform_env"
+
+cmd=(docker compose -p "${NAVBOT_COMPOSE_PROJECT:-$platform}"
+     -f "$root/compose.yaml"
+     -f "$root/platforms/$platform/compose.override.yaml")
+if [ -f "$root/.env" ]; then
+  cmd+=(--env-file "$root/.env")
+fi
+
+exec "${cmd[@]}" "$@"
