@@ -9,16 +9,21 @@ from launch_ros.actions import Node
 
 
 def generate_launch_description():
-    ldlidar_launch = os.path.join(
-        get_package_share_directory('ldlidar'), 'launch', 'ldlidar.launch.py')
+    sllidar_launch = os.path.join(
+        get_package_share_directory('sllidar_ros2'),
+        'launch', 'sllidar_s3_launch.py')
 
     lidar_port = LaunchConfiguration('lidar_port')
+    lidar_baudrate = LaunchConfiguration('lidar_baudrate')
+    lidar_frame = LaunchConfiguration('lidar_frame')
 
+    # RPLIDAR S3 -> /scan.
     lidar = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(ldlidar_launch),
+        PythonLaunchDescriptionSource(sllidar_launch),
         launch_arguments={
             'serial_port': lidar_port,
-            'lidar_frame': 'laser',
+            'serial_baudrate': lidar_baudrate,
+            'frame_id': lidar_frame,
         }.items(),
     )
 
@@ -51,7 +56,13 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument(
             'lidar_port', default_value='/dev/mylidar',
-            description='LD06 serial device'),
+            description='RPLIDAR S3 serial device'),
+        DeclareLaunchArgument(
+            'lidar_baudrate', default_value='1000000',
+            description='RPLIDAR S3 baudrate'),
+        DeclareLaunchArgument(
+            'lidar_frame', default_value='laser',
+            description='Lidar TF frame'),
         base_to_laser,
         lidar,
         dds_bridge,

@@ -2,10 +2,9 @@
 
 Drone platform stack (`platforms/drone/`) in the shared `navbot_docker` repo:
 containerized ROS 2 Jazzy stack for a small LiDAR/ArduPilot DDS drone. The
-wheeled base is replaced by a **Dake FPV H743 Pro
+wheeled base is replaced by a **Matek H743-SLIM V3
 (ArduPilot Copter 4.7.3, AP_DDS)** over a **micro-ROS serial link**, and the
-flight computer is a **Radxa Cubie A7S** (the base navbot remains a separate
-checkout on the same board).
+flight computer is a **Raspberry Pi 5**.
 
 The stack runs **LiDAR ICP odometry**, an **EKF fusing ICP + FC IMU**, feeds the
 resulting pose to ArduPilot as **external navigation (VisOdom)**, and runs
@@ -21,8 +20,8 @@ FC holds altitude and does the attitude/rate stabilisation.
 
 | Service | Runs | Publishes / does |
 |---|---|---|
-| `micro-ros` | `drone-micro-ros:jazzy` (micro-ROS agent + `ardupilot_msgs`) | FC DDS link on `/dev/ttyAS2` @ **1.5 Mbaud** (`SERIAL6`); 921600 is not supported by the Radxa UART2 clock |
-| `bringup` | `ldlidar` (`/scan`), static `base_link→laser`, `dds_bridge` | `/scan`; `/cmd_vel` → `/ap/cmd_vel` (armed + GUIDED) |
+| `micro-ros` | `drone-micro-ros:jazzy` (micro-ROS agent + `ardupilot_msgs`) | FC DDS link on `/dev/ttyAMA0` @ **1.5 Mbaud** (`SERIAL5`, Pi 5 UART0 GPIO14/15) |
+| `bringup` | `sllidar_s3` (`/scan`), static `base_link→laser`, `dds_bridge` | `/scan`; `/cmd_vel` → `/ap/cmd_vel` (armed + GUIDED) |
 | `localization` | `rtabmap_odom/icp_odometry` → `robot_localization/ekf_node`; `imu_bridge`; `vision_bridge`; optional `rtabmap_slam` (`slam:=true`) | `/odom_icp`, `/odom`, `odom→base_link`; `/imu/data`; `/ap/tf` (FC external nav); `map→odom` + `/map` in SLAM mode |
 | `navigation` (profile `nav`) | `map_server` + `amcl`, nav2 controller/planner/behaviors/BT, `velocity_smoother`, `goal_pose_bridge` | `/map` (static), `map→odom` (AMCL), nav2 actions, smoothed `/cmd_vel` |
 | `agent` (profile `nav`) | FastAPI + one rclpy node (`navbot_agent`) | HTTP/JSON on `:8080` (status, pose, maps, goals) |
@@ -63,18 +62,17 @@ what external nav (`/ap/tf`) provides indoors (no GPS).
 
 ## Hardware
 
-- Flight computer: **Radxa Cubie A7S**, Debian 11 (vendor 5.15),
-  `radxa@radxa-cubie-a7s.home.arpa` (password `radxa`), repo
-  `/home/radxa/drone_docker`; base navbot is a separate
-  `/home/radxa/navbot_docker` checkout.
-- FC: **Dake FPV H743 Pro**, ArduPilot Copter 4.7.3 with AP_DDS. Dev USB is
-  `/dev/ttyACM0` on the dev PC; the DDS link is **FC SERIAL6 ↔ Radxa UART2
-  `/dev/ttyAS2`** at **1.5 Mbaud** (`SERIAL6_PROTOCOL=45`,
-  `SERIAL6_BAUD=1500`).
+- Flight computer: **Raspberry Pi 5**, Ubuntu 24.04 (aarch64),
+  `vrtb@10.10.0.88` (password `vrtb`), repo `/home/vrtb/navbot_docker`.
+- FC: **Matek H743-SLIM V3**, ArduPilot Copter 4.7.3 with AP_DDS. Dev USB is
+  `/dev/ttyACM0` on the dev PC; the DDS link is **FC SERIAL5 (UART8,
+  `R8`/`T8`) ↔ RPi 5 UART0 `/dev/ttyAMA0` (GPIO14/15)** at **1.5 Mbaud**
+  (`SERIAL5_PROTOCOL=45`, `SERIAL5_BAUD=1500`). The Pi serial console must be
+  disabled (no `console=serial0`, no `serial-getty@ttyAMA0`).
 - GPS/compass (optional): BZ-251 on SERIAL1 (115200, u-blox) and I2C2
   (`PB10/PB11`, QMC5883).
-- LiDAR: **LD06/LD19** at **230400**, CP210x USB adapter → `/dev/mylidar`;
-  direct UART is not used.
+- LiDAR: **RPLIDAR S3** at **1 Mbaud**, CP210x/CH340 USB adapter → `/dev/mylidar`;
+  direct UART is not used. The old LD06 driver is disabled in the drone image.
 - Battery: 4S.
 
 ## Requirements
@@ -86,7 +84,8 @@ what external nav (`/ap/tf`) provides indoors (no GPS).
 
 ## Getting the code
 
-The LD06 driver is a submodule (`platforms/drone/ros/src/ld06` → `N-rwal/ld06`, public HTTPS):
+The LiDAR driver is a submodule (`platforms/drone/ros/src/sllidar_ros2` →
+`N-rwal/sllidar_ros2`, public HTTPS, RPLIDAR S3):
 
 ```bash
 git clone --recurse-submodules git@github.com:N-rwal/navbot_docker.git
@@ -94,8 +93,9 @@ git clone --recurse-submodules git@github.com:N-rwal/navbot_docker.git
 git submodule update --init --recursive
 ```
 
-`platforms/drone/ros/src/ld06` is **compiled into the image**; bumping the pointer needs
-`./nb build`.
+`platforms/drone/ros/src/sllidar_ros2` is **compiled into the image**; bumping the
+pointer needs `./nb build`. The old `ld06` submodule is kept in-tree but removed
+from the drone build.
 
 ## Quick start
 
@@ -104,13 +104,13 @@ git submodule update --init --recursive
 ./nb up -d micro-ros bringup localization
 ./nb ps
 ./nb logs -f micro-ros      # FC DDS serial link
-./nb logs -f bringup        # ldlidar + dds_bridge
+./nb logs -f bringup        # sllidar_s3 + dds_bridge
 ./nb logs -f localization   # icp + imu_bridge + ekf + vision_bridge
 ```
 
 `bringup`/`localization` config and launch files are bind-mounted over the
 installed copies, so edits apply with `./nb restart <service>`; only
-node source / the `ld06` submodule need a rebuild.
+node source / the `sllidar_ros2` submodule need a rebuild.
 
 ## Mapping and navigation
 
@@ -134,8 +134,10 @@ Then nav2 runs `map_server` (`/root/.ros/navbot_map.yaml`) + AMCL
 directly on RTAB-Map (`map→odom`, `/map`) instead.
 
 Goal: publish `/goal_pose` (RViz **2D Goal Pose**) — `goal_pose_bridge` calls
-the local `navigate_to_pose` action. Laptop RViz: `ROS_DOMAIN_ID=0`,
-`ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET`, fixed frame `map`.
+the local `navigate_to_pose` action. DDS is localhost-only
+(`ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`, `ROS_LOCALHOST_ONLY=1`,
+`ROS_DOMAIN_ID=0`): use the HTTP API/UI externally, or run RViz/CLI inside a
+container on the robot (fixed frame `map`).
 
 ## FC external nav and safety
 
@@ -151,7 +153,7 @@ the local `navigate_to_pose` action. Laptop RViz: `ROS_DOMAIN_ID=0`,
 - Before flight: reset `ARMING_SKIPCHK`/`RC5_OPTION`, set `FS_THR_ENABLE=2`
   (Land), restore all failsafes. **Props off** for arming/motor tests; a FC
   reboot can twitch motors.
-- RC: not connected; SERIAL5 is RCin on the Dake board; `chancount=0`.
+- RC: not connected; SERIAL7 is RCin on the Matek board; `chancount=0`.
 - Altitude: baro for now; rangefinders are not yet publishing. Set
   `EK3_SRC1_POSZ=2` once one is healthy.
 
@@ -165,7 +167,7 @@ the local `navigate_to_pose` action. Laptop RViz: `ROS_DOMAIN_ID=0`,
 | `platforms/drone/ros/src/navbot_docker_bringup/config/ekf.yaml` | EKF sources (`/odom_icp` + `/imu/data`) |
 | `platforms/drone/ros/src/navbot_docker_bringup/config/nav2_params.yaml` | AMCL, map_server, costmaps/planner/controller |
 | `platforms/drone/ros/src/drone_bridge/drone_bridge/` | `dds_bridge`, `imu_bridge`, `vision_bridge` |
-| `platforms/drone/ros/src/ld06/` | LD06 driver submodule (`ldlidar`, build-time) |
+| `platforms/drone/ros/src/sllidar_ros2/` | RPLIDAR S3 driver submodule (`sllidar_ros2`, build-time) |
 | `core/ros/src/navbot_goal_bridge/` | `/goal_pose` → `navigate_to_pose` |
 | `platforms/drone/scripts/udev/lidar.rules` | `/dev/mylidar` (authoritative) |
 | `platforms/drone/docker/Dockerfile.micro-ros`, `platforms/drone/docker/micro-ros-entrypoint.sh` | micro-ROS agent image (Jazzy + `ardupilot_msgs`) |
@@ -180,7 +182,7 @@ platforms/drone/docker/Dockerfile, Dockerfile.micro-ros, micro-ros-entrypoint.sh
 core/docker/Dockerfile.agent, entrypoint.sh
 core/agent/navbot_agent/       # shared HTTP agent (FastAPI + rclpy)
 platforms/drone/ros/src/drone_bridge/              # dds_bridge, imu_bridge, vision_bridge
-platforms/drone/ros/src/ld06/                      # LD06 driver submodule (N-rwal/ld06)
+platforms/drone/ros/src/sllidar_ros2/              # RPLIDAR S3 driver submodule (N-rwal/sllidar_ros2)
 platforms/drone/ros/src/navbot_docker_bringup/     # launches + configs
 core/ros/src/navbot_goal_bridge/
 platforms/drone/scripts/       # udev + systemd units (moded helper is core/scripts/)
@@ -189,11 +191,12 @@ platforms/drone/docs/
 
 ## Open items
 
-- **Stability under load**: re-check on the A7S (the old OPI 2W 1.4 GiB note is
+- **Stability under load**: re-check on the Pi 5 (the old OPI 2W 1.4 GiB note is
   legacy); tune ICP rate / nav2 rates before long runs.
 - Verify VisOdom prearm with the VISION check enabled (props off).
 - Altitude: bring up a rangefinder and switch `EK3_SRC1_POSZ=2`.
-- RC: not connected (SERIAL5 RCin); unused for DDS GUIDED.
-- FC link is 1.5 Mbaud: the Radxa UART2 clock is 24 MHz and cannot generate
-  921600 (sunxi uart-ng needs ≥30 MHz); do not change it without checking.
+- RC: not connected (SERIAL7 RCin); unused for DDS GUIDED.
+- FC link is `/dev/ttyAMA0` (Pi 5 UART0, GPIO14/15) @ 1.5 Mbaud; FC SERIAL5
+  (UART8) uses `SERIAL5_PROTOCOL=45`, `SERIAL5_BAUD=1500`. The Pi serial
+  console must be off or it fights the DDS port.
 - Direct-LiDAR UART is not used; the CP210x USB adapter is the working path.

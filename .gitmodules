@@ -7,3 +7,6 @@
 [submodule "platforms/lite3/ros/src/sllidar_ros2"]
 	path = platforms/lite3/ros/src/sllidar_ros2
 	url = https://github.com/N-rwal/sllidar_ros2.git
+[submodule "platforms/drone/ros/src/sllidar_ros2"]
+	path = platforms/drone/ros/src/sllidar_ros2
+	url = https://github.com/N-rwal/sllidar_ros2.git

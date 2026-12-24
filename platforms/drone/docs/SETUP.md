@@ -5,25 +5,25 @@ Snapshot of the working LiDAR/ArduPilot DDS drone stack. Details:
 
 ## Topology
 
-- **FC**: Dake FPV H743 Pro, ArduPilot Copter 4.7.3 with AP_DDS. FC SERIAL6 ↔
-  Radxa UART2 `/dev/ttyAS2` @ **1.5 Mbaud** (`SERIAL6_PROTOCOL=45`,
-  `SERIAL6_BAUD=1500`).
-- **Flight computer**: Radxa Cubie A7S, `radxa@radxa-cubie-a7s.home.arpa`,
-  Debian 11 + Docker; repo `/home/radxa/drone_docker` (base navbot is a
-  separate `/home/radxa/navbot_docker` checkout).
-- **LiDAR**: LD06/LD19, CP210x → `/dev/mylidar`, **230400** (driver is submodule
-  `platforms/drone/ros/src/ld06` → `N-rwal/ld06`).
+- **FC**: Matek H743-SLIM V3, ArduPilot Copter 4.7.3 with AP_DDS. FC SERIAL5
+  (UART8, `R8`/`T8`) ↔ RPi 5 UART0 `/dev/ttyAMA0` @ **1.5 Mbaud**
+  (`SERIAL5_PROTOCOL=45`, `SERIAL5_BAUD=1500`).
+- **Flight computer**: Raspberry Pi 5, `vrtb@10.10.0.88` (password `vrtb`),
+  Ubuntu 24.04 + Docker; repo `/home/vrtb/navbot_docker` (platform `drone`).
+- **LiDAR**: RPLIDAR S3, CP210x/CH340 → `/dev/mylidar`, **1 Mbaud** (driver is
+  submodule `platforms/drone/ros/src/sllidar_ros2` → `N-rwal/sllidar_ros2`; old
+  LD06 driver is disabled in the drone image).
 - **GPS/compass** (optional): BZ-251 on SERIAL1 (115200/u-blox) and I2C2
   (`PB10/PB11`, QMC5883).
 - **UI**: base navbot only — LXC 120 `navui` (`10.8.0.67`), nginx static UI +
-  `/api/` proxy → `http://10.8.0.66:8080` (not the A7S drone stack).
+  `/api/` proxy → `http://10.8.0.66:8080` (not the Pi 5 drone stack).
 - **Images**: `drone:jazzy`, `drone-micro-ros:jazzy`, `drone-agent:jazzy`.
 
 ## Services (`compose.yaml`, project `drone`; containers `navbot-*`)
 
 - `micro-ros`: `drone-micro-ros:jazzy` (micro-ROS agent + `ardupilot_msgs`),
-  FC DDS on `/dev/ttyAS2` @ 1.5 Mbaud.
-- `bringup`: `ldlidar` (`/scan`), `base_link→laser`, `dds_bridge`
+  FC DDS on `/dev/ttyAMA0` @ 1.5 Mbaud.
+- `bringup`: `sllidar_s3` (`/scan`), `base_link→laser`, `dds_bridge`
   (`/cmd_vel` → `/ap/cmd_vel`).
 - `localization`: ICP (`/odom_icp`) → robot_localization EKF (`/odom`,
   `odom→base_link`); `imu_bridge` (`/ap/imu/experimental/data` → `/imu/data`);
@@ -64,16 +64,16 @@ estimate, provided by external nav: `vision_bridge` sends `/odom` (z=0) as
 
 ## Known issues / next
 
-- **Resource pressure** (legacy OPI 2W note; re-check on the A7S): load can
+- **Resource pressure** (legacy OPI 2W note; re-check on the Pi 5): load can
   spike with ICP + nav2 (+ mapping); `planner_server` can miss lifecycle
   heartbeats and nav2 drops. Restart `navigation`; tune ICP/nav2 rates before
   long runs.
-- RC not connected (SERIAL5 RCin on the Dake board); unused for now.
+- RC not connected (SERIAL7 RCin on the Matek board); unused for now.
 - Altitude = baro only; rangefinders not publishing.
 - Direct-LiDAR UART is not used; the CP210x USB adapter is the working path.
 - `ARMING_SKIPCHK` is a **skip** bitmask (not `-1`; all-checks `2097150`,
   VISION bit 18 `262144`). `RC5_OPTION=165` is the motor e-stop; with no RC it
   latches and blocks ROS arming — set it 0 for bench or hold ch5 high. Reset
   `ARMING_SKIPCHK`/`RC5_OPTION`, set `FS_THR_ENABLE=2` before flight. Props off.
-- The A7S drone stack is manual; the base navbot is separate and disabled
-  (`navbot-moded.service` disabled). `platforms/drone/scripts/navbot*.service` are not installed.
+- The Pi 5 drone stack is manual; `platforms/drone/scripts/navbot*.service` are
+  not installed.

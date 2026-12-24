@@ -5,13 +5,13 @@ After=docker.service navbot.service
 
 [Service]
 Type=simple
-User=radxa
-Group=radxa
+User=vrtb
+Group=vrtb
 SupplementaryGroups=docker
-WorkingDirectory=/home/radxa/drone_docker
+WorkingDirectory=/home/vrtb/navbot_docker
 Environment=NAVBOT_PLATFORM=drone
-Environment=NAVBOT_PROJECT_DIR=/home/radxa/drone_docker
-ExecStart=/usr/bin/python3 /home/radxa/drone_docker/core/scripts/navbot-moded.py
+Environment=NAVBOT_PROJECT_DIR=/home/vrtb/navbot_docker
+ExecStart=/usr/bin/python3 /home/vrtb/navbot_docker/core/scripts/navbot-moded.py
 Restart=on-failure
 RestartSec=2
 

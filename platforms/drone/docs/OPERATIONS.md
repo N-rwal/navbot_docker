@@ -19,9 +19,7 @@ NTP and serial devices first). Install/enable the units from `platforms/drone/sc
 ```bash
 sudo cp platforms/drone/scripts/navbot.service platforms/drone/scripts/navbot-moded.service \
         /etc/systemd/system/
-# on radxa replace vrtb -> radxa and /home/vrtb -> /home/radxa in both
-sudo sed -i 's/User=vrtb/User=radxa/; s/Group=vrtb/Group=radxa/; s#/home/vrtb#/home/radxa#g' \
-  /etc/systemd/system/navbot.service /etc/systemd/system/navbot-moded.service
+# units already use User=vrtb and /home/vrtb/navbot_docker (adjust for another robot user)
 sudo systemctl daemon-reload
 sudo systemctl enable navbot.service navbot-moded.service
 ```
@@ -196,19 +194,22 @@ browser calls.
 
 | Symlink | Device |
 |---|---|
-| `/dev/mylidar` | LD06 (CP210x) |
+| `/dev/mylidar` | RPLIDAR S3 (CP210x/CH340) |
 | `/dev/myimu` | IMU (CH340) |
 | `/dev/ttyACM0` | STM32 CDC |
 
 Install once with `./platforms/drone/scripts/install_udev.sh`. USB order can swap `ttyUSB*`; the
 rules key on vendor/product.
 
-## Laptop RViz
+## Local RViz / CLI
+
+DDS is localhost-only per robot (`ROS_DOMAIN_ID=0`,
+`ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`, `ROS_LOCALHOST_ONLY=1`); access
+from outside goes through the HTTP API/UI. For RViz/CLI on the robot:
 
 ```bash
-export ROS_DOMAIN_ID=0
-export ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET
-rviz2
+docker exec -it navbot-bringup bash -lc \
+  "source /opt/ros/jazzy/setup.bash && export ROS_DOMAIN_ID=0 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST ROS_LOCALHOST_ONLY=1 && rviz2"
 ```
 
 Fixed frame `map`; add Map `/map`, LaserScan `/scan`, TF. For goals from a

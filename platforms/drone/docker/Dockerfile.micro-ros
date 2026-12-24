@@ -30,4 +30,4 @@ COPY platforms/drone/docker/micro-ros-entrypoint.sh /micro-ros-entrypoint.sh
 RUN chmod +x /micro-ros-entrypoint.sh
 
 ENTRYPOINT ["/micro-ros-entrypoint.sh"]
-CMD ["serial", "-b", "1500000", "-D", "/dev/ttyAS2"]
+CMD ["serial", "-b", "1500000", "-D", "/dev/ttyAMA0"]

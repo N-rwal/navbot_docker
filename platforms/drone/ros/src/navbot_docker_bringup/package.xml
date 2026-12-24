@@ -8,7 +8,7 @@
 
   <buildtool_depend>ament_cmake</buildtool_depend>
 
-  <exec_depend>ldlidar</exec_depend>
+  <exec_depend>sllidar_ros2</exec_depend>
   <exec_depend>imu_ros2_device</exec_depend>
   <exec_depend>imu_filter_madgwick</exec_depend>
   <exec_depend>stm32_omni_driver</exec_depend>

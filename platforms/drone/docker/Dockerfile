@@ -24,6 +24,9 @@ WORKDIR /ws
 COPY core/ros/src ./src
 COPY platforms/drone/ros/src ./src
 
+# LD06 is disabled for the drone; RPLIDAR S3 (sllidar_ros2) is used.
+RUN rm -rf /ws/src/ld06
+
 # ArduPilot DDS message types (flight computer: messages only, no SITL).
 # Native dev workspace later: colcon build --packages-skip ardupilot_sitl \
 #   --symlink-install --cmake-args=-DCMAKE_BUILD_TYPE=Release
